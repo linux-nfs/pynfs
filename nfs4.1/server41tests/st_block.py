@@ -159,7 +159,9 @@ def testEmptyCommit(t, env):
                            layoutupdate4(LAYOUT4_BLOCK_VOLUME, p.get_buffer()))]
     res = sess.compound(ops)
     check(res)
-    # Send another LAYOUTCOMMIT, with an empty opaque
+    # Send another LAYOUTCOMMIT, with an empty extent list
+    p = BlockPacker()
+    p.pack_pnfs_block_layoutupdate4(pnfs_block_layoutupdate4([]))
     time = newtime4(True, get_nfstime())
     ops = [op.putfh(fh),
            op.layoutcommit(extent.bex_file_offset,
@@ -167,7 +169,7 @@ def testEmptyCommit(t, env):
                            False, lo_stateid2,
                            newoffset4(True, 2 * 8192 - 1),
                            time,
-                           layoutupdate4(LAYOUT4_BLOCK_VOLUME, ""))]
+                           layoutupdate4(LAYOUT4_BLOCK_VOLUME, p.get_buffer()))]
     res = sess.compound(ops)
     check(res)
 
