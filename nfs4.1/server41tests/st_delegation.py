@@ -62,7 +62,8 @@ def _testDeleg(t, env, openaccess, want, breakaccess, sec = None, sec2 = None):
     sess1.client.cb_pre_hook(OP_CB_RECALL, pre_hook)
     sess1.client.cb_post_hook(OP_CB_RECALL, post_hook)
     if sec2:
-        sess1.compound([op.backchannel_ctl(env.c1.prog, sec2)])
+        res = sess1.compound([op.backchannel_ctl(env.c1.prog, sec2)])
+        check(res, msg="BACKCHANNEL_CTL")
     fh, stateid = _create_file_with_deleg(sess1, env.testname(t), openaccess | want)
     sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
     claim = open_claim4(CLAIM_NULL, env.testname(t))
