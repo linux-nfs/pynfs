@@ -6,7 +6,7 @@ import struct
 import threading
 import logging
 from collections import deque as Deque
-from errno import EINPROGRESS, EWOULDBLOCK, EADDRINUSE
+from errno import EINPROGRESS, EWOULDBLOCK, EADDRINUSE, EADDRNOTAVAIL
 
 from . import rpc_pack
 from .rpc_const import *
@@ -812,21 +812,31 @@ class ConnectionHandler(object):
         """
         log_t.info("Called connect(%r)" % (address,))
         host, port = address
+        s = None
         err = None
         for res in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
             af, socktype, proto, cannonname, sa = res
-            sock = None
-            try:
-                s = socket.socket(af, socktype, proto)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                if secure:
-                    self.bindsocket(s)
-                s.connect(sa)
-                err = None
+            lport = 1
+            while s is None:
+                try:
+                    s = socket.socket(af, socktype, proto)
+                    if secure:
+                        lport = self.bindsocket(s, lport)
+                    s.connect(sa)
+                except OSError as e:
+                    err = e
+                    if s is not None:
+                        s.close()
+                        s = None
+                    # A local port in TIME_WAIT with this peer can still bind
+                    if secure and e.errno == EADDRNOTAVAIL and lport < 1023:
+                        lport += 1
+                        continue
+                    break
+            if s is not None:
                 break
-            except:
-                if s is not None:
-                    s.close()
+        if s is None:
+            raise err or OSError("no addresses for %r" % (host,))
 
         s.setblocking(0)
         pipe = RpcPipe(s, self._alarm)
@@ -838,13 +848,13 @@ class ConnectionHandler(object):
         return pipe
 
     def bindsocket(self, s, port=1):
-        """Scan up through ports, looking for one we can bind to"""
+        """Scan up through ports, returning the first one we can bind to"""
         # This is necessary when we need to use a 'secure' port
         using = port
         while 1:
             try:
                 s.bind(('', using))
-                return
+                return using
             except OSError as why:
                 if why.errno == EADDRINUSE:
                     using += 1
