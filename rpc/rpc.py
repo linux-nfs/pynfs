@@ -34,6 +34,9 @@ class RPCError(Exception):
 class RPCTimeout(RPCError):
     pass
 
+class RPCConnectionClosed(RPCError):
+    pass
+
 class RPCAcceptError(RPCError):
     def __init__(self, a):
         self.verf = a.verf
@@ -141,6 +144,7 @@ class DeferredData(object):
     """
     def __init__(self, msg=None):
         self._filled = threading.Event()
+        self._lock = threading.Lock()
         self.data = None
         self._exception = None
         self.msg = msg # Data that thread calling fill might need
@@ -157,10 +161,14 @@ class DeferredData(object):
         """Fill with data, and flag that this has been done.
 
         Caller should no longer reference the object afterwards.
+        Only the first fill takes effect.
         """
-        self._exception = exception
-        self.data = data
-        self._filled.set()
+        with self._lock:
+            if self._filled.is_set():
+                return
+            self._exception = exception
+            self.data = data
+            self._filled.set()
 
 class Alarm(object):
     """A method of notifying select loop that there is data waiting"""
@@ -370,6 +378,14 @@ class RpcPipe(Pipe):
     def is_active(self):
         return self._active
 
+    def fail_pending(self, exc):
+        """Mark pipe closed and fail every call still waiting on a reply."""
+        with self._lock:
+            self._active = False
+            pending = list(self._pending.values())
+        for defer in pending:
+            defer.fill(exception=exc)
+
     def listen(self, xid, timeout=None):
         """Wait for a reply to a CALL."""
         self._pending[xid].wait(timeout)
@@ -400,7 +416,10 @@ class RpcPipe(Pipe):
         msg = rpc_msg(xid, rpc_msg_body(CALL, body))
         data = sec.secure_data(cred, data)
         # Store info needed be receiving thread to match and verify reply
-        self._pending[xid] = DeferredData((cred, sec))
+        with self._lock:
+            if not self._active:
+                raise RPCConnectionClosed("connection closed")
+            self._pending[xid] = DeferredData((cred, sec))
         self.rpc_send(msg, data)
         return xid
 
@@ -477,6 +496,9 @@ class ConnectionHandler(object):
 
     def _buzz_write_ready(self, pipe):
         """Pipe has data ready to be sent out"""
+        if not pipe.is_active():
+            # Closed by _event_close(); its fileno() is now -1
+            return
         pipe.pop_record(self.wsize)
         self.writelist.add(pipe.fileno())
 
@@ -512,11 +534,16 @@ class ConnectionHandler(object):
                 log_p.warn(1, "polling error from %i" % fd)
                 # STUB - now what?
             for fd in w:
+                if fd not in self.sockets:
+                    continue
                 try:
                     self._event_write(fd)
                 except socket.error as e:
                     self._event_close(fd)
             for fd in r:
+                if fd not in self.sockets:
+                    # Closed earlier in this pass
+                    continue
                 if fd in self.listeners:
                     try:
                         self._event_connect_incoming(fd)
@@ -529,7 +556,7 @@ class ConnectionHandler(object):
                         try:
                             switch[c](data)
                         except socket.error as e:
-                            self._event_close(fd)
+                            log_p.error("alarm command %i failed: %s" % (c, e))
                 else:
                     try:
                         data = self.sockets[fd].recv_records(self.rsize)
@@ -578,8 +605,9 @@ class ConnectionHandler(object):
         self.writelist -= temp
         self.readlist -= temp
         self.errlist -= temp
-        self.sockets[fd].clear_active()
-        self.sockets[fd].close()
+        pipe = self.sockets[fd]
+        pipe.fail_pending(RPCConnectionClosed("connection closed"))
+        pipe.close()
         del self.sockets[fd]
 
     def _event_write(self, fd):
