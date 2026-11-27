@@ -343,6 +343,39 @@ def _commit_extent(vol_id, file_offset, length, storage_offset):
     return pnfs_block_extent4(vol_id, file_offset, length, storage_offset,
                               PNFS_BLOCK_READWRITE_DATA)
 
+def _discard(env, sess, fh, layout_stateid, passed):
+    """Return the layout and truncate the file to 0.
+
+    The client writes nothing to the volume, so blocks that a
+    LAYOUTCOMMIT turned into file data read as whatever the volume held
+    there before.  The truncate runs even when the LAYOUTRETURN raises.
+    When the test has passed so far, a failure of either operation fails
+    the test, as the file would keep those blocks.  When the test has
+    already failed, errors here are ignored, so that the test reports
+    its own failure.  A server that shut its filesystem down fails both
+    operations.
+    """
+    layoutreturn = op.layoutreturn(False, LAYOUT4_BLOCK_VOLUME,
+                                   LAYOUTIOMODE4_ANY,
+                                   layoutreturn4(LAYOUTRETURN4_FILE,
+                                                 layoutreturn_file4(
+                                                     0, NFS4_UINT64_MAX,
+                                                     layout_stateid, b"")))
+    truncate = op.setattr(env.stateid0, {FATTR4_SIZE: 0})
+    try:
+        try:
+            returned = sess.compound([op.putfh(fh), layoutreturn])
+        finally:
+            truncated = sess.compound([op.putfh(fh), truncate])
+    except Exception:
+        if passed:
+            raise
+        return
+    if not passed:
+        return
+    check(returned, msg="LAYOUTRETURN after the test")
+    check(truncated, msg="SETATTR of the size to 0 after the test")
+
 def _commit_setup(t, env, hole=True):
     """Make a 2 MiB file without blocks and get an RW layout for its
     first 64 KiB, which makes the server allocate those blocks.
@@ -350,7 +383,9 @@ def _commit_setup(t, env, hole=True):
     Returns the session, the file handle, the layout stateid, the block
     size and a commit list covering the first 64 KiB.  With hole, the
     layout must also stop at or before 1 MiB, so that no layout covers
-    the rest of the file.
+    the rest of the file.  The file is mode 0600, as a LAYOUTCOMMIT
+    can expose the old contents of the volume through it until
+    _discard() truncates it.
     """
     sess = env.c1.new_pnfs_client_session(env.testname(t))
     bs = get_blocksize(sess, use_obj(env.opts.path))
@@ -358,7 +393,8 @@ def _commit_setup(t, env, hole=True):
         fail("layout_blksize is %d" % bs)
     if 65536 % bs:
         t.fail_support("Block size %d does not divide 64 KiB" % bs)
-    res = create_file(sess, env.testname(t), access=OPEN4_SHARE_ACCESS_BOTH)
+    res = create_file(sess, env.testname(t), attrs={FATTR4_MODE: 0o600},
+                      access=OPEN4_SHARE_ACCESS_BOTH)
     check(res)
     fh = res.resarray[-1].object
     open_stateid = res.resarray[-2].stateid
@@ -375,9 +411,21 @@ def _commit_setup(t, env, hole=True):
         t.fail_support("No RW layout of at least 64 KiB")
     check(res, msg="RW LAYOUTGET of the first 64 KiB")
     layout_stateid = res.resarray[-1].logr_stateid
+    try:
+        committable = _commit_list(t, res.resarray[-1].logr_layout, hole)
+    except:
+        _discard(env, sess, fh, layout_stateid, False)
+        raise
+    return sess, fh, layout_stateid, bs, committable
+
+def _commit_list(t, layouts, hole):
+    """Build a commit list for the first 64 KiB of the file from the
+    PNFS_BLOCK_INVALID_DATA extents in layouts.  With hole, the layouts
+    must also stop at or before 1 MiB.
+    """
     extents = []
     end = 0
-    for layout in res.resarray[-1].logr_layout:
+    for layout in layouts:
         p = BlockUnpacker(layout.loc_body)
         extents += p.unpack_pnfs_block_layout4().blo_extents
         p.done()
@@ -400,7 +448,7 @@ def _commit_setup(t, env, hole=True):
     if hole and end > 1 << 20:
         t.fail_support("The layout reaches past 1 MiB, so there is no hole "
                        "to commit")
-    return sess, fh, layout_stateid, bs, committable
+    return committable
 
 def _commit(sess, fh, layout_stateid, extents):
     """LAYOUTCOMMIT the extents as written, naming the first 64 KiB as
@@ -414,42 +462,101 @@ def _commit(sess, fh, layout_stateid, extents):
                                           layoutupdate4(LAYOUT4_BLOCK_VOLUME,
                                                         p.get_buffer()))])
 
-def _space_used(sess, fh):
+def _space_used(t, sess, fh, when):
     res = sess.compound([op.putfh(fh), op.getattr(1 << FATTR4_SPACE_USED)])
-    check(res, msg="GETATTR after the LAYOUTCOMMIT")
-    return res.resarray[-1].obj_attributes[FATTR4_SPACE_USED]
+    check(res, msg="GETATTR %s the LAYOUTCOMMIT" % when)
+    attrs = res.resarray[-1].obj_attributes
+    if FATTR4_SPACE_USED not in attrs:
+        t.fail_support("space_used is not supported")
+    return attrs[FATTR4_SPACE_USED]
 
-def _commit_refused(sess, fh, lo_stateid, extents, what):
-    """The LAYOUTCOMMIT must fail, and the server must still be able to
-    GETATTR the file and must not have allocated anything for it"""
-    before = _space_used(sess, fh)
-    res = _commit(sess, fh, lo_stateid, extents)
+def _hole_data(env, sess, fh, when):
+    """With NFSv4.2, SEEK for data in the second MiB of the file, which
+    no layout covered.  Returns the offset of the data, or None.
+    """
+    if env.opts.minorversion < 2:
+        return None
+    res = sess.compound([op.putfh(fh),
+                         op.seek(env.stateid0, 1 << 20, NFS4_CONTENT_DATA)])
+    # Linux nfsd returns NFS4ERR_NXIO, not sr_eof, when there is no data.
+    if res.status in [NFS4ERR_NOTSUPP, NFS4ERR_NXIO]:
+        return None
+    check(res, msg="SEEK for data %s the LAYOUTCOMMIT" % when)
+    seek = res.resarray[-1]
+    if seek.sr_eof or seek.sr_offset >= 2 << 20:
+        return None
+    return seek.sr_offset
+
+def _commit_refused(t, env, sess, fh, lo_stateid, extents, what):
+    """After the LAYOUTCOMMIT, the server must still be able to GETATTR
+    the file and must not have allocated anything for it.  With NFSv4.2,
+    data that SEEK finds in the second MiB of the file fails the test
+    unless SEEK found the same data there before the LAYOUTCOMMIT.  A
+    server whose SEEK reports every offset as data finds it both times.
+
+    RFC 8881 section 18.42.3 permits a server to reject the commit but
+    does not require it, so success without allocation is a warning.
+    NFS4ERR_IO is a warning too.  It reports an I/O error on the server,
+    not a rejection of the extents.
+    """
+    passed = False
+    try:
+        before = _space_used(t, sess, fh, "before")
+        data_before = _hole_data(env, sess, fh, "before")
+        res = _commit(sess, fh, lo_stateid, extents)
+        # Linux nfsd over XFS refuses a commit of a hole with NFS4ERR_IO.
+        check(res, [NFS4_OK, NFS4ERR_BADLAYOUT, NFS4ERR_INVAL, NFS4ERR_IO],
+              msg="LAYOUTCOMMIT of %s" % what)
+        after = _space_used(t, sess, fh, "after")
+        if after > before:
+            fail("Space used grew from %d to %d after the LAYOUTCOMMIT of "
+                 "%s" % (before, after, what))
+        data = _hole_data(env, sess, fh, "after")
+        if data is not None and data != data_before:
+            fail("SEEK finds data at offset %d after the LAYOUTCOMMIT of %s" %
+                 (data, what))
+        passed = True
+    finally:
+        _discard(env, sess, fh, lo_stateid, passed)
+    if res.status == NFS4ERR_IO:
+        t.pass_warn("LAYOUTCOMMIT of %s returned NFS4ERR_IO, not "
+                    "NFS4ERR_BADLAYOUT or NFS4ERR_INVAL" % what)
     if res.status == NFS4_OK:
-        fail("LAYOUTCOMMIT of %s succeeded" % what)
-    after = _space_used(sess, fh)
-    if after > before:
-        fail("Space used grew from %d to %d after the refused LAYOUTCOMMIT "
-             "of %s" % (before, after, what))
+        t.pass_warn("LAYOUTCOMMIT of %s succeeded, though space used did "
+                    "not grow" % what)
 
 def testCommitLaidOut(t, env):
     """LAYOUTCOMMIT of the range of an RW layout
+
+    The client writes nothing to the volume, so the committed blocks
+    read as whatever the volume held there before.  Truncate the file
+    afterward.
 
     FLAGS: block
     CODE: BLOCK6
     """
     sess, fh, lo_stateid, bs, laid = _commit_setup(t, env, hole=False)
-    res = _commit(sess, fh, lo_stateid, laid)
-    check(res, msg="LAYOUTCOMMIT of the range of the layout")
+    passed = False
+    try:
+        res = _commit(sess, fh, lo_stateid, laid)
+        check(res, msg="LAYOUTCOMMIT of the range of the layout")
+        passed = True
+    finally:
+        _discard(env, sess, fh, lo_stateid, passed)
 
 def testCommitHole(t, env):
-    """LAYOUTCOMMIT of a hole that no layout covered must fail
+    """LAYOUTCOMMIT of a hole that no layout covered allocates nothing
 
     Per RFC 5663 section 2.3.2, a LAYOUTCOMMIT commits extents that a
     layout handed out as PNFS_BLOCK_INVALID_DATA, so there is nothing
     the client could have written to a hole that it never got a layout
-    for. The client writes nothing to the volume here. After the
-    LAYOUTCOMMIT fails, the server must still be able to GETATTR the
-    file, and its space used must not have grown.
+    for. The client writes nothing to the volume here. Whether or not
+    the server rejects the LAYOUTCOMMIT, it must still be able to
+    GETATTR the file, and its space used must not have grown. With
+    NFSv4.2, SEEK must not find new data in the hole either, as a server
+    that maps the hole onto blocks the file already holds does not grow
+    its space used. Warn if the LAYOUTCOMMIT succeeds or returns
+    NFS4ERR_IO.
 
     FLAGS: block
     CODE: BLOCK7
@@ -457,13 +564,13 @@ def testCommitHole(t, env):
     """
     sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
     e = laid[0]
-    _commit_refused(sess, fh, lo_stateid,
+    _commit_refused(t, env, sess, fh, lo_stateid,
                     [_commit_extent(e.bex_vol_id, 1 << 20, 65536,
                                     e.bex_storage_offset)],
                     "a 64 KiB hole that no layout covered")
 
 def testCommitLaidOutAndHole(t, env):
-    """LAYOUTCOMMIT of the range of an RW layout and a hole must fail
+    """LAYOUTCOMMIT of an RW layout's range and a hole allocates nothing
 
     FLAGS: block
     CODE: BLOCK8
@@ -471,14 +578,14 @@ def testCommitLaidOutAndHole(t, env):
     """
     sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
     e = laid[-1]
-    _commit_refused(sess, fh, lo_stateid,
+    _commit_refused(t, env, sess, fh, lo_stateid,
                     laid + [_commit_extent(e.bex_vol_id, 1 << 20, 65536,
                                            e.bex_storage_offset +
                                            e.bex_length)],
                     "the laid out range and a hole that no layout covered")
 
 def testCommitBlockHole(t, env):
-    """LAYOUTCOMMIT of a one-block hole that no layout covered must fail
+    """LAYOUTCOMMIT of a one-block hole outside any layout allocates nothing
 
     FLAGS: block
     CODE: BLOCK9
@@ -486,17 +593,19 @@ def testCommitBlockHole(t, env):
     """
     sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
     e = laid[0]
-    _commit_refused(sess, fh, lo_stateid,
+    _commit_refused(t, env, sess, fh, lo_stateid,
                     [_commit_extent(e.bex_vol_id, 1 << 20, bs,
                                     e.bex_storage_offset)],
                     "a one-block hole that no layout covered")
 
 def testCommitWrap(t, env):
-    """LAYOUTCOMMIT of an extent whose offset + length wraps must fail
+    """LAYOUTCOMMIT of an extent whose end wraps allocates nothing
 
-    The extent starts at the second block of the layout and runs past
-    2^64. The server must not treat the length as if it ended below the
-    offset, and the extent covers the hole after the layout.
+    The extent starts at 1 MiB, in the hole after the layout, and ends
+    at 2^64, so offset + length wraps to 0. The server must not treat
+    the extent as ending below its offset. The extent does not overlap
+    the layout, so a server that refuses only part of it is not mistaken
+    for one that mishandles the wrap.
 
     FLAGS: block
     CODE: BLOCK10
@@ -504,7 +613,35 @@ def testCommitWrap(t, env):
     """
     sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
     e = laid[0]
-    _commit_refused(sess, fh, lo_stateid,
-                    [_commit_extent(e.bex_vol_id, bs, 2**64 - bs,
+    _commit_refused(t, env, sess, fh, lo_stateid,
+                    [_commit_extent(e.bex_vol_id, 1 << 20,
+                                    2**64 - (1 << 20),
                                     e.bex_storage_offset)],
                     "an extent that wraps around 2^64")
+
+def testCommitEmptyBody(t, env):
+    """LAYOUTCOMMIT with a zero-length layoutupdate body is rejected
+
+    A pnfs_block_layoutupdate4 (RFC 5663 section 2.3.2) starts with an
+    extent count, so a zero-length lou_body does not decode.  BLOCK3
+    sends an empty extent list instead.
+
+    FLAGS: block
+    CODE: BLOCK11
+    DEPEND: BLOCK6
+    """
+    sess, fh, lo_stateid, bs, laid = _commit_setup(t, env, hole=False)
+    passed = False
+    try:
+        res = sess.compound([op.putfh(fh),
+                             op.layoutcommit(0, 65536, False, lo_stateid,
+                                             newoffset4(False),
+                                             newtime4(True, get_nfstime()),
+                                             layoutupdate4(
+                                                 LAYOUT4_BLOCK_VOLUME,
+                                                 b""))])
+        check(res, [NFS4ERR_BADXDR, NFS4ERR_INVAL, NFS4ERR_BADLAYOUT],
+              msg="LAYOUTCOMMIT with a zero-length body")
+        passed = True
+    finally:
+        _discard(env, sess, fh, lo_stateid, passed)
