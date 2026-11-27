@@ -31,11 +31,19 @@ One setup that the tests have been run with:
         ./testserver.py SERVER:/export/pynfs --secure --maketree block
 
     --secure sends from a privileged port, which nfsd requires unless
-    the export has "insecure". --maketree creates the files that the
-    tests expect; it is needed the first time.
+    the export has "insecure". Binding that port normally takes root
+    (or CAP_NET_BIND_SERVICE) on the pynfs host. --maketree creates
+    the files that the tests expect; it is needed the first time.
 
-BLOCK7 to BLOCK10 commit ranges that no layout covered. A server that
-does not refuse those may allocate blocks for them or, as XFS did,
-shut the filesystem down, which makes the tests after them fail. To
-leave them out, add "noBLOCK7 noBLOCK8 noBLOCK9 noBLOCK10" after
-"block".
+BLOCK7 to BLOCK10 commit ranges that include blocks no layout covered.
+A server that mishandles those may allocate blocks for them or, as XFS
+did, shut the filesystem down, which makes the tests after them fail.
+To leave them out, add "noBLOCK7 noBLOCK8 noBLOCK9 noBLOCK10" after
+"block". Linux nfsd over XFS refuses those commits with NFS4ERR_IO,
+which the tests report as a warning.
+
+BLOCK6 and BLOCK8 commit blocks that nothing wrote, and so do BLOCK7,
+BLOCK9 and BLOCK10 on a server that accepts their commits. Until each
+test truncates its file at the end, the file reads as whatever the
+volume held in those blocks. The tests create their files mode
+0600, but run them on a volume that holds nothing sensitive.
