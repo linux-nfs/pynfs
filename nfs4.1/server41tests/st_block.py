@@ -6,7 +6,8 @@ from .environment import check, fail, create_file, use_obj, \
     get_blocksize
 from block import Packer as BlockPacker, Unpacker as BlockUnpacker, \
     PNFS_BLOCK_READWRITE_DATA, PNFS_BLOCK_READ_DATA, \
-    PNFS_BLOCK_NONE_DATA, pnfs_block_layoutupdate4, pnfs_block_extent4
+    PNFS_BLOCK_NONE_DATA, PNFS_BLOCK_INVALID_DATA, \
+    pnfs_block_layoutupdate4, pnfs_block_extent4
 from nfs4lib import FancyNFS4Packer, get_nfstime
 
 
@@ -338,15 +339,23 @@ def testRWExtentsContiguous(t, env):
     if warnings:
         t.pass_warn("; ".join(warnings))
 
-def _commit_setup(t, env):
+def _commit_extent(vol_id, file_offset, length, storage_offset):
+    return pnfs_block_extent4(vol_id, file_offset, length, storage_offset,
+                              PNFS_BLOCK_READWRITE_DATA)
+
+def _commit_setup(t, env, hole=True):
     """Make a 2 MiB file without blocks and get an RW layout for its
     first 64 KiB, which makes the server allocate those blocks.
 
     Returns the session, the file handle, the layout stateid, the block
-    size and the first extent of the layout.
+    size and a commit list covering the first 64 KiB.  With hole, the
+    layout must also stop at or before 1 MiB, so that no layout covers
+    the rest of the file.
     """
     sess = env.c1.new_pnfs_client_session(env.testname(t))
     bs = get_blocksize(sess, use_obj(env.opts.path))
+    if bs <= 0:
+        fail("layout_blksize is %d" % bs)
     if 65536 % bs:
         t.fail_support("Block size %d does not divide 64 KiB" % bs)
     res = create_file(sess, env.testname(t), access=OPEN4_SHARE_ACCESS_BOTH)
@@ -358,29 +367,48 @@ def _commit_setup(t, env):
     check(res, msg="SETATTR of the size to 2 MiB")
     res = sess.compound([op.putfh(fh),
                          op.layoutget(False, LAYOUT4_BLOCK_VOLUME,
-                                      LAYOUTIOMODE4_RW, 0, 65536, bs,
+                                      LAYOUTIOMODE4_RW, 0, 65536, 65536,
                                       open_stateid, 0xffff)])
+    # RFC 8881 section 18.43.3: a server that cannot return a layout of
+    # at least loga_minlength bytes returns NFS4ERR_BADLAYOUT.
+    if res.status == NFS4ERR_BADLAYOUT:
+        t.fail_support("No RW layout of at least 64 KiB")
     check(res, msg="RW LAYOUTGET of the first 64 KiB")
     layout_stateid = res.resarray[-1].logr_stateid
     extents = []
+    end = 0
     for layout in res.resarray[-1].logr_layout:
         p = BlockUnpacker(layout.loc_body)
         extents += p.unpack_pnfs_block_layout4().blo_extents
         p.done()
-    if not extents:
-        fail("No extents in the layout")
-    return sess, fh, layout_stateid, bs, extents[0]
+        end = max(end, layout.lo_offset + layout.lo_length)
+    committable = []
+    pos = 0
+    for e in sorted(extents, key=lambda e: e.bex_file_offset):
+        end = max(end, e.bex_file_offset + e.bex_length)
+        if e.bex_state != PNFS_BLOCK_INVALID_DATA or pos >= 65536:
+            continue
+        if e.bex_file_offset <= pos < e.bex_file_offset + e.bex_length:
+            next_pos = min(e.bex_file_offset + e.bex_length, 65536)
+            committable.append(_commit_extent(
+                e.bex_vol_id, pos, next_pos - pos,
+                e.bex_storage_offset + pos - e.bex_file_offset))
+            pos = next_pos
+    if pos < 65536:
+        t.fail_support("The layout does not hand out the first 64 KiB as "
+                       "PNFS_BLOCK_INVALID_DATA")
+    if hole and end > 1 << 20:
+        t.fail_support("The layout reaches past 1 MiB, so there is no hole "
+                       "to commit")
+    return sess, fh, layout_stateid, bs, committable
 
-def _commit(sess, fh, layout_stateid, vol_id, extents):
-    """LAYOUTCOMMIT the extents, a list of (file offset, length, volume
-    offset), as written"""
+def _commit(sess, fh, layout_stateid, extents):
+    """LAYOUTCOMMIT the extents as written, naming the first 64 KiB as
+    the byte range of the layout"""
     p = BlockPacker()
-    p.pack_pnfs_block_layoutupdate4(pnfs_block_layoutupdate4(
-        [pnfs_block_extent4(vol_id, foff, length, soff,
-                            PNFS_BLOCK_READWRITE_DATA)
-         for foff, length, soff in extents]))
+    p.pack_pnfs_block_layoutupdate4(pnfs_block_layoutupdate4(extents))
     return sess.compound([op.putfh(fh),
-                          op.layoutcommit(0, 2 << 20, False, layout_stateid,
+                          op.layoutcommit(0, 65536, False, layout_stateid,
                                           newoffset4(False),
                                           newtime4(True, get_nfstime()),
                                           layoutupdate4(LAYOUT4_BLOCK_VOLUME,
@@ -391,11 +419,11 @@ def _space_used(sess, fh):
     check(res, msg="GETATTR after the LAYOUTCOMMIT")
     return res.resarray[-1].obj_attributes[FATTR4_SPACE_USED]
 
-def _commit_refused(sess, fh, lo_stateid, vol_id, extents, what):
+def _commit_refused(sess, fh, lo_stateid, extents, what):
     """The LAYOUTCOMMIT must fail, and the server must still be able to
     GETATTR the file and must not have allocated anything for it"""
     before = _space_used(sess, fh)
-    res = _commit(sess, fh, lo_stateid, vol_id, extents)
+    res = _commit(sess, fh, lo_stateid, extents)
     if res.status == NFS4_OK:
         fail("LAYOUTCOMMIT of %s succeeded" % what)
     after = _space_used(sess, fh)
@@ -409,9 +437,8 @@ def testCommitLaidOut(t, env):
     FLAGS: block
     CODE: BLOCK6
     """
-    sess, fh, lo_stateid, bs, e = _commit_setup(t, env)
-    res = _commit(sess, fh, lo_stateid, e.bex_vol_id,
-                  [(0, 65536, e.bex_storage_offset)])
+    sess, fh, lo_stateid, bs, laid = _commit_setup(t, env, hole=False)
+    res = _commit(sess, fh, lo_stateid, laid)
     check(res, msg="LAYOUTCOMMIT of the range of the layout")
 
 def testCommitHole(t, env):
@@ -428,9 +455,11 @@ def testCommitHole(t, env):
     CODE: BLOCK7
     DEPEND: BLOCK6
     """
-    sess, fh, lo_stateid, bs, e = _commit_setup(t, env)
-    _commit_refused(sess, fh, lo_stateid, e.bex_vol_id,
-                    [(1 << 20, 65536, e.bex_storage_offset)],
+    sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
+    e = laid[0]
+    _commit_refused(sess, fh, lo_stateid,
+                    [_commit_extent(e.bex_vol_id, 1 << 20, 65536,
+                                    e.bex_storage_offset)],
                     "a 64 KiB hole that no layout covered")
 
 def testCommitLaidOutAndHole(t, env):
@@ -440,10 +469,12 @@ def testCommitLaidOutAndHole(t, env):
     CODE: BLOCK8
     DEPEND: BLOCK6
     """
-    sess, fh, lo_stateid, bs, e = _commit_setup(t, env)
-    _commit_refused(sess, fh, lo_stateid, e.bex_vol_id,
-                    [(0, 65536, e.bex_storage_offset),
-                     (1 << 20, 65536, e.bex_storage_offset + 65536)],
+    sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
+    e = laid[-1]
+    _commit_refused(sess, fh, lo_stateid,
+                    laid + [_commit_extent(e.bex_vol_id, 1 << 20, 65536,
+                                           e.bex_storage_offset +
+                                           e.bex_length)],
                     "the laid out range and a hole that no layout covered")
 
 def testCommitBlockHole(t, env):
@@ -453,9 +484,11 @@ def testCommitBlockHole(t, env):
     CODE: BLOCK9
     DEPEND: BLOCK6
     """
-    sess, fh, lo_stateid, bs, e = _commit_setup(t, env)
-    _commit_refused(sess, fh, lo_stateid, e.bex_vol_id,
-                    [(1 << 20, bs, e.bex_storage_offset)],
+    sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
+    e = laid[0]
+    _commit_refused(sess, fh, lo_stateid,
+                    [_commit_extent(e.bex_vol_id, 1 << 20, bs,
+                                    e.bex_storage_offset)],
                     "a one-block hole that no layout covered")
 
 def testCommitWrap(t, env):
@@ -469,7 +502,9 @@ def testCommitWrap(t, env):
     CODE: BLOCK10
     DEPEND: BLOCK6
     """
-    sess, fh, lo_stateid, bs, e = _commit_setup(t, env)
-    _commit_refused(sess, fh, lo_stateid, e.bex_vol_id,
-                    [(bs, 2**64 - bs, e.bex_storage_offset)],
+    sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
+    e = laid[0]
+    _commit_refused(sess, fh, lo_stateid,
+                    [_commit_extent(e.bex_vol_id, bs, 2**64 - bs,
+                                    e.bex_storage_offset)],
                     "an extent that wraps around 2^64")
