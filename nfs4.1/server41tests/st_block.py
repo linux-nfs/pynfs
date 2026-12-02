@@ -276,9 +276,21 @@ def testRWExtentsContiguous(t, env):
                         0, 3*bs, bs, open_stateid, 0xffff)]
     res = sess.compound(ops)
     check(res)
+    lo_stateid = res.resarray[-1].logr_stateid
+    passed = False
+    try:
+        warnings = _rw_layout_warnings(res.resarray[-1].logr_layout, bs,
+                                       freed)
+        passed = True
+    finally:
+        _discard(env, sess, fh, lo_stateid, passed)
+    if warnings:
+        t.pass_warn("; ".join(warnings))
+
+def _rw_layout_warnings(layouts, bs, freed):
+    """Check BLOCK5's layouts and return its warnings"""
     found = False
     blocks = {}
-    layouts = res.resarray[-1].logr_layout
     for a, b in zip(layouts, layouts[1:]):
         if b.lo_offset != a.lo_offset + a.lo_length:
             fail("Layouts %d+%d and %d+%d leave a gap or overlap" %
@@ -336,8 +348,7 @@ def testRWExtentsContiguous(t, env):
          blocks[1][1] != blocks[0][1] + bs or blocks[2][1] != blocks[1][1] + bs:
         warnings.append("The three blocks are not contiguous on the volume, "
                         "so there were no extents to merge")
-    if warnings:
-        t.pass_warn("; ".join(warnings))
+    return warnings
 
 def _commit_extent(vol_id, file_offset, length, storage_offset):
     return pnfs_block_extent4(vol_id, file_offset, length, storage_offset,
