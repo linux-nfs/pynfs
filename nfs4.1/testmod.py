@@ -159,7 +159,7 @@ class Test(object):
             return 1
 
     def __lt__(self, other):
-        return self.__cmp__(other)
+        return self.__cmp__(other) < 0
 
     def __str__(self):
         return "%-8s %s" % ( self.code, self.fullname)
