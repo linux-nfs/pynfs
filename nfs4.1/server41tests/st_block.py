@@ -310,7 +310,7 @@ def _rw_layout_warnings(layouts, bs, freed):
                      (e,))
         for a, b in zip(ext, ext[1:]):
             if b[0] < a[0] or (b[0] == a[0] and
-                               a[2] != PNFS_BLOCK_READ_DATA and
+                               a[2] == PNFS_BLOCK_INVALID_DATA and
                                b[2] == PNFS_BLOCK_READ_DATA):
                 fail("Extents %s and %s are not in order" % (a, b))
         writable = [e for e in ext if e[2] != PNFS_BLOCK_READ_DATA]
