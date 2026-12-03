@@ -705,10 +705,24 @@ def _deleg_times_open(t, env, cbattrs=None, cb=None):
                 OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS)
     fh, stateid, deleg = __create_file_with_deleg(sess, env.testname(t), openmask)
     if deleg.delegation_type != OPEN_DELEGATE_WRITE_ATTRS_DELEG:
+        if deleg.delegation_type in (OPEN_DELEGATE_READ,
+                                     OPEN_DELEGATE_READ_ATTRS_DELEG):
+            delegstateid = deleg.read.stateid
+        else:
+            delegstateid = deleg.write.stateid
+        _deleg_times_release(sess, fh, stateid, delegstateid)
         t.fail_support("Didn't get a write delegation with delegated timestamps")
     return sess, fh, stateid, deleg.write.stateid
 
-def _deleg_times_return(sess, env, fh, delegstateid, ts):
+def _deleg_times_release(sess, fh, stateid, delegstateid):
+    """Return the delegation and close the file before giving up on a test
+
+    The results are not checked, so that the caller reports why it gave up.
+    """
+    sess.compound([op.putfh(fh), op.delegreturn(delegstateid)])
+    close_file(sess, fh, stateid=stateid)
+
+def _deleg_times_return(sess, env, fh, stateid, delegstateid, ts):
     """Return the delegation the way the Linux client does
 
     PUTFH|SETATTR(delegated times)|GETATTR|DELEGRETURN. Returns the GETATTR
@@ -725,6 +739,8 @@ def _deleg_times_return(sess, env, fh, delegstateid, ts):
         if res.status != NFS4ERR_DELAY:
             break
         env.sleep(1)
+    if res.status != NFS4_OK:
+        _deleg_times_release(sess, fh, stateid, delegstateid)
     check(res)
     return res.resarray[-2].obj_attributes
 
@@ -758,13 +774,18 @@ def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
         slot = sess2.compound_async([op.putfh(fh),
                                      op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS))])
         completed = cb.wait(2)
-        res = sess2.listen(slot)
+        # The server may hold the GETATTR until the delegation is returned,
+        # so don't wait for the reply if CB_GETATTR never arrived
         if not completed:
+            _deleg_times_release(sess1, fh, stateid, delegstateid)
             fail("CB_GETATTR not received")
+        res = sess2.listen(slot)
+        if res.status != NFS4_OK:
+            _deleg_times_release(sess1, fh, stateid, delegstateid)
         check(res)
         seen = res.resarray[-1].obj_attributes
 
-    held = _deleg_times_return(sess1, env, fh, delegstateid, ts)
+    held = _deleg_times_return(sess1, env, fh, stateid, delegstateid, ts)
     after = do_getattrdict(sess1, fh, _STAT_ATTRS)
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
@@ -848,7 +869,7 @@ def testDelegTimesTruncate(t, env):
     env.sleep(.1)
     ts = _server_now(sess1, env, env.testname(t) + b"_clock")
 
-    held = _deleg_times_return(sess1, env, fh, delegstateid, ts)
+    held = _deleg_times_return(sess1, env, fh, stateid, delegstateid, ts)
     after = do_getattrdict(sess1, fh, _STAT_ATTRS)
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
