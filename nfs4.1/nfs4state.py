@@ -106,12 +106,8 @@ class ByteLock(object):
         str = ("WRITE" if self.iswrite else "READ")
         return "%sLOCK: %i to %i" % (str, self.start, self.end)
 
-    def __cmp__(self, other):
-        out = cmp(self.start, other.start)
-        if out == 0:
-            return cmp(self.end, other.end)
-        else:
-            return out
+    def __eq__(self, other):
+        return (self.start, self.end) == (other.start, other.end)
 
     def overlaps(self, start, end, exact=False):
         """Returns True if given range overlaps that of lock.
@@ -417,9 +413,9 @@ class ByteState(FileStateTyped):
         """
         def match(template, key):
             for i,j in zip(template, key):
-                if i==j or i is None:
-                    return True
-            return False
+                if not (i==j or i is None):
+                    return False
+            return True
         for e in self._tree.itervalues():
             if match(key_template, e.key):
                 # Ignore locks in subtree indicated by key
