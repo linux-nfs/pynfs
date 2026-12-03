@@ -13,7 +13,7 @@ def _got_deleg(deleg):
     return (deleg.delegation_type != OPEN_DELEGATE_NONE and
             deleg.delegation_type != OPEN_DELEGATE_NONE_EXT)
 
-def __create_file_with_deleg(sess, name, access):
+def __try_create_file_with_deleg(sess, name, access):
     res = create_file(sess, name, access = access)
     check(res)
     fh = res.resarray[-1].object
@@ -25,8 +25,12 @@ def __create_file_with_deleg(sess, name, access):
         fh = res.resarray[-1].object
         stateid = res.resarray[-2].stateid
         deleg = res.resarray[-2].delegation
-        if (not _got_deleg(deleg)):
-            fail("Could not get delegation")
+    return (fh, stateid, deleg)
+
+def __create_file_with_deleg(sess, name, access):
+    fh, stateid, deleg = __try_create_file_with_deleg(sess, name, access)
+    if (not _got_deleg(deleg)):
+        fail("Could not get delegation")
     return (fh, stateid, deleg)
 
 def _create_file_with_deleg(sess, name, access):
@@ -703,7 +707,12 @@ def _deleg_times_open(t, env, cbattrs=None, cb=None):
                 OPEN4_SHARE_ACCESS_WRITE |
                 OPEN4_SHARE_ACCESS_WANT_WRITE_DELEG |
                 OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS)
-    fh, stateid, deleg = __create_file_with_deleg(sess, env.testname(t), openmask)
+    fh, stateid, deleg = __try_create_file_with_deleg(sess, env.testname(t),
+                                                      openmask)
+    if not _got_deleg(deleg):
+        res = close_file(sess, fh, stateid=stateid)
+        check(res)
+        t.fail_support("Didn't get a delegation")
     if deleg.delegation_type != OPEN_DELEGATE_WRITE_ATTRS_DELEG:
         if deleg.delegation_type in (OPEN_DELEGATE_READ,
                                      OPEN_DELEGATE_READ_ATTRS_DELEG):
