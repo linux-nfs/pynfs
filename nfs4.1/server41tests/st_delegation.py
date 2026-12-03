@@ -13,7 +13,7 @@ def _got_deleg(deleg):
     return (deleg.delegation_type != OPEN_DELEGATE_NONE and
             deleg.delegation_type != OPEN_DELEGATE_NONE_EXT)
 
-def __create_file_with_deleg(sess, name, access):
+def __try_create_file_with_deleg(sess, name, access):
     res = create_file(sess, name, access = access)
     check(res)
     fh = res.resarray[-1].object
@@ -25,8 +25,12 @@ def __create_file_with_deleg(sess, name, access):
         fh = res.resarray[-1].object
         stateid = res.resarray[-2].stateid
         deleg = res.resarray[-2].delegation
-        if (not _got_deleg(deleg)):
-            fail("Could not get delegation")
+    return (fh, stateid, deleg)
+
+def __create_file_with_deleg(sess, name, access):
+    fh, stateid, deleg = __try_create_file_with_deleg(sess, name, access)
+    if (not _got_deleg(deleg)):
+        fail("Could not get delegation")
     return (fh, stateid, deleg)
 
 def _create_file_with_deleg(sess, name, access):
@@ -327,6 +331,23 @@ def testServerSelfConflict3(t, env):
         res = close_file(sess2, fh2, stateid=stateid2)
         check(res)
 
+def _server_now(sess, env, name):
+    """Sample the server's clock
+
+    The server may ignore a proxied time that is before the file's
+    time_modify and clamp one that is past its own clock (RFC 9754,
+    section 5), so use the server's clock rather than this host's:
+    create a scratch directory, take its time_modify, and remove it.
+    """
+    res = sess.compound(env.home + [op.savefh(),
+                                    op.create(createtype4(NF4DIR), name,
+                                              {FATTR4_MODE: 0o755}),
+                                    op.getattr(1<<FATTR4_TIME_MODIFY),
+                                    op.restorefh(),
+                                    op.remove(name)])
+    check(res)
+    return res.resarray[-3].obj_attributes[FATTR4_TIME_MODIFY]
+
 def _testCbGetattr(t, env, change=0, size=0):
     cb = threading.Event()
     cbattrs = {}
@@ -559,20 +580,7 @@ def testCbGetattrAfterSyncWrite(t, env):
     check(res)
 
     if delegtype == OPEN_DELEGATE_WRITE_ATTRS_DELEG:
-        # The server may ignore a proxied time that is before the
-        # file's time_modify and clamp one that is past its own clock
-        # (RFC 9754, section 5), so sample the server's clock rather
-        # than this host's: create a scratch directory, take its
-        # time_modify, and remove it.
-        name = env.testname(t) + b"_clock"
-        res = sess1.compound(env.home + [op.savefh(),
-                                         op.create(createtype4(NF4DIR), name,
-                                                   {FATTR4_MODE: 0o755}),
-                                         op.getattr(1<<FATTR4_TIME_MODIFY),
-                                         op.restorefh(),
-                                         op.remove(name)])
-        check(res)
-        now = res.resarray[-3].obj_attributes[FATTR4_TIME_MODIFY]
+        now = _server_now(sess1, env, env.testname(t) + b"_clock")
         attrs2 = dict(attrs1)
         attrs2[FATTR4_TIME_ACCESS] = now
         attrs2[FATTR4_TIME_MODIFY] = now
@@ -657,3 +665,226 @@ def testCbGetattrAfterSyncWrite(t, env):
     if compareTimes(attrs2[FATTR4_TIME_MODIFY], attrs4[FATTR4_TIME_MODIFY]) != 0:
         fail(f"mtime after write ({attrs2[FATTR4_TIME_MODIFY]}) != "
              f"mtime from delegreturn ({attrs4[FATTR4_TIME_MODIFY]})")
+
+# Attributes that a stat-based cache (e.g. git's index) records
+_STAT_ATTRS = [FATTR4_CHANGE, FATTR4_SIZE, FATTR4_TIME_MODIFY, FATTR4_TIME_METADATA]
+
+def _check_stat_same(before, after, when, change=True):
+    for attr, name in ((FATTR4_CHANGE, "change"), (FATTR4_SIZE, "size")):
+        if attr == FATTR4_CHANGE and not change:
+            continue
+        if before[attr] != after[attr]:
+            fail(f"{name} moved {when}: {before[attr]} -> {after[attr]}")
+    for attr, name in ((FATTR4_TIME_MODIFY, "time_modify"),
+                       (FATTR4_TIME_METADATA, "time_metadata")):
+        if compareTimes(before[attr], after[attr]) != 0:
+            fail(f"{name} moved {when}: {before[attr]} -> {after[attr]}")
+
+def _deleg_times_open(t, env, cbattrs=None, cb=None):
+    """Create a file and get an OPEN_DELEGATE_WRITE_ATTRS_DELEG delegation
+
+    If cb is given, CB_GETATTR is answered with cbattrs, and sets cb.
+    """
+    sess = env.c1.new_client_session(b"%s_1" % env.testname(t))
+    if cb is not None:
+        def getattr_post_hook(arg, env, res):
+            res.obj_attributes = cbattrs
+            env.notify = cb.set
+            return res
+        sess.client.cb_post_hook(OP_CB_GETATTR, getattr_post_hook)
+
+    res = sess.compound([op.putrootfh(),
+                         op.getattr(nfs4lib.list2bitmap([FATTR4_SUPPORTED_ATTRS,
+                                                         FATTR4_OPEN_ARGUMENTS]))])
+    check(res)
+    caps = res.resarray[-1].obj_attributes
+    if (not caps[FATTR4_SUPPORTED_ATTRS] & (1 << FATTR4_OPEN_ARGUMENTS) or
+        not caps[FATTR4_OPEN_ARGUMENTS].oa_share_access_want &
+            (1 << OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS)):
+        t.fail_support("Server doesn't offer delegated timestamps")
+
+    openmask = (OPEN4_SHARE_ACCESS_READ |
+                OPEN4_SHARE_ACCESS_WRITE |
+                OPEN4_SHARE_ACCESS_WANT_WRITE_DELEG |
+                OPEN4_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS)
+    fh, stateid, deleg = __try_create_file_with_deleg(sess, env.testname(t),
+                                                      openmask)
+    if not _got_deleg(deleg):
+        res = close_file(sess, fh, stateid=stateid)
+        check(res)
+        t.fail_support("Didn't get a delegation")
+    if deleg.delegation_type != OPEN_DELEGATE_WRITE_ATTRS_DELEG:
+        if deleg.delegation_type in (OPEN_DELEGATE_READ,
+                                     OPEN_DELEGATE_READ_ATTRS_DELEG):
+            delegstateid = deleg.read.stateid
+        else:
+            delegstateid = deleg.write.stateid
+        _deleg_times_release(sess, fh, stateid, delegstateid)
+        t.fail_support("Didn't get a write delegation with delegated timestamps")
+    return sess, fh, stateid, deleg.write.stateid
+
+def _deleg_times_release(sess, fh, stateid, delegstateid):
+    """Return the delegation and close the file before giving up on a test
+
+    The results are not checked, so that the caller reports why it gave up.
+    """
+    sess.compound([op.putfh(fh), op.delegreturn(delegstateid)])
+    close_file(sess, fh, stateid=stateid)
+
+def _deleg_times_return(sess, env, fh, stateid, delegstateid, ts):
+    """Return the delegation the way the Linux client does
+
+    PUTFH|SETATTR(delegated times)|GETATTR|DELEGRETURN. Returns the GETATTR
+    result: the last attributes seen while the delegation was held.
+    """
+    ops = [op.putfh(fh),
+           op.setattr(delegstateid, {FATTR4_TIME_DELEG_ACCESS: ts,
+                                     FATTR4_TIME_DELEG_MODIFY: ts}),
+           op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS)),
+           op.delegreturn(delegstateid)]
+    # The server may reject the proxied times with NFS4ERR_DELAY
+    for i in range(5):
+        res = sess.compound(ops)
+        if res.status != NFS4ERR_DELAY:
+            break
+        env.sleep(1)
+    if res.status != NFS4_OK:
+        _deleg_times_release(sess, fh, stateid, delegstateid)
+    check(res)
+    return res.resarray[-2].obj_attributes
+
+def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
+    cb = threading.Event()
+    cbattrs = {}
+    size = 5
+
+    sess1, fh, stateid, delegstateid = _deleg_times_open(t, env, cbattrs, cb)
+    attrs1 = do_getattrdict(sess1, fh, [FATTR4_CHANGE])
+
+    # A client stamps mtime when the application writes, which is before
+    # the WRITE reaches the server
+    if early_stamp:
+        ts = _server_now(sess1, env, env.testname(t) + b"_clock")
+        env.sleep(.1)
+    res = write_file(sess1, fh, b'z' * size, 0, delegstateid)
+    check(res)
+    if not early_stamp:
+        env.sleep(.1)
+        ts = _server_now(sess1, env, env.testname(t) + b"_clock")
+
+    if observe:
+        # No need to bump FATTR4_CHANGE because we've already flushed our data
+        cbattrs[FATTR4_CHANGE] = attrs1[FATTR4_CHANGE]
+        cbattrs[FATTR4_SIZE] = size
+        cbattrs[FATTR4_TIME_DELEG_ACCESS] = ts
+        cbattrs[FATTR4_TIME_DELEG_MODIFY] = ts
+
+        sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
+        slot = sess2.compound_async([op.putfh(fh),
+                                     op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS))])
+        completed = cb.wait(2)
+        # The server may hold the GETATTR until the delegation is returned,
+        # so don't wait for the reply if CB_GETATTR never arrived
+        if not completed:
+            _deleg_times_release(sess1, fh, stateid, delegstateid)
+            fail("CB_GETATTR not received")
+        res = sess2.listen(slot)
+        if res.status != NFS4_OK:
+            _deleg_times_release(sess1, fh, stateid, delegstateid)
+        check(res)
+        seen = res.resarray[-1].obj_attributes
+
+    held = _deleg_times_return(sess1, env, fh, stateid, delegstateid, ts)
+    after = do_getattrdict(sess1, fh, _STAT_ATTRS)
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+
+    # A server may ignore a proxied time_modify that is before the file's
+    if not early_stamp and compareTimes(held[FATTR4_TIME_MODIFY], ts) != 0:
+        fail(f"delegated time_modify not applied: {held[FATTR4_TIME_MODIFY]} != {ts}")
+    if observe:
+        # The SETATTR replaces the server's WRITE stamp, so change may move
+        _check_stat_same(seen, held, "when the holder set the times it "
+                         "reported in CB_GETATTR", change=False)
+    _check_stat_same(held, after, "after DELEGRETURN")
+
+def testDelegTimesReturn(t, env):
+    """Attributes seen under a timestamp delegation survive DELEGRETURN
+
+    Get a write delegation with delegated timestamps, WRITE, then set a
+    delegated time_modify later than the server's WRITE stamp, GETATTR and
+    DELEGRETURN. A GETATTR after DELEGRETURN must report the same change,
+    size, time_modify and time_metadata.
+
+    FLAGS: deleg all
+    CODE: DELEG28
+    """
+    _testDelegTimesStable(t, env)
+
+def testDelegTimesReturnEarlyStamp(t, env):
+    """Attributes seen under a timestamp delegation survive DELEGRETURN
+
+    As DELEG28, but the delegated time_modify predates the server's WRITE
+    stamp, as when a client stamps on write(2) and flushes later.
+
+    FLAGS: deleg all
+    CODE: DELEG29
+    """
+    _testDelegTimesStable(t, env, early_stamp=True)
+
+def testDelegTimesCbGetattr(t, env):
+    """Attributes seen through CB_GETATTR survive the holder's return
+
+    Get a write delegation with delegated timestamps and WRITE. A second
+    client's GETATTR triggers CB_GETATTR, which reports a time_modify later
+    than the server's WRITE stamp. The holder then sets that same time and
+    returns the delegation. The second client's view, the holder's last
+    view and a GETATTR after DELEGRETURN must all match.
+
+    FLAGS: deleg all
+    CODE: DELEG30
+    """
+    _testDelegTimesStable(t, env, observe=True)
+
+def testDelegTimesCbGetattrEarlyStamp(t, env):
+    """Attributes seen through CB_GETATTR survive the holder's return
+
+    As DELEG30, but the time_modify the holder reports predates the
+    server's WRITE stamp, as when a client stamps on write(2) and flushes
+    later.
+
+    FLAGS: deleg all
+    CODE: DELEG31
+    """
+    _testDelegTimesStable(t, env, early_stamp=True, observe=True)
+
+def testDelegTimesTruncate(t, env):
+    """Attributes seen under a timestamp delegation survive DELEGRETURN
+
+    Get a write delegation with delegated timestamps, WRITE, then truncate
+    with a size-changing SETATTR, which has the server stamp c/mtime. Set a
+    delegated time_modify later than that stamp, GETATTR and DELEGRETURN.
+    A GETATTR after DELEGRETURN must report the same attributes.
+
+    FLAGS: deleg all
+    CODE: DELEG32
+    """
+    sess1, fh, stateid, delegstateid = _deleg_times_open(t, env)
+
+    res = write_file(sess1, fh, b'z' * 5, 0, delegstateid)
+    check(res)
+    res = sess1.compound([op.putfh(fh), op.setattr(delegstateid, {FATTR4_SIZE: 0})])
+    check(res)
+    env.sleep(.1)
+    ts = _server_now(sess1, env, env.testname(t) + b"_clock")
+
+    held = _deleg_times_return(sess1, env, fh, stateid, delegstateid, ts)
+    after = do_getattrdict(sess1, fh, _STAT_ATTRS)
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+
+    if held[FATTR4_SIZE] != 0:
+        fail(f"Bad size: {held[FATTR4_SIZE]} != 0")
+    if compareTimes(held[FATTR4_TIME_MODIFY], ts) != 0:
+        fail(f"delegated time_modify not applied: {held[FATTR4_TIME_MODIFY]} != {ts}")
+    _check_stat_same(held, after, "after DELEGRETURN")
