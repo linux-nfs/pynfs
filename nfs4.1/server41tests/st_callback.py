@@ -133,3 +133,113 @@ def testCbNotifyLockExpiredClient(t, env):
 
     res = close_file(sess2, fh2, stateid=stateid2)
     check(res)
+
+# How long to wait for a CB_NOTIFY_LOCK after the conflicting lock
+# is released.
+NOTIFY_LOCK_WAIT = 10
+
+def _new_owner_lock_op(open_stateid, owner, locktype):
+    """LOCK of the whole file by a new lock owner"""
+    open_to_lock_owner = open_to_lock_owner4(0, open_stateid, 0,
+                                             lock_owner4(0, owner))
+    locker = locker4(open_owner=open_to_lock_owner, new_lock_owner=True)
+    return op.lock(locktype, False, 0, NFS4_UINT64_MAX, locker)
+
+def _notify_lock_conflict(t, env, locktype):
+    """Set up a lock conflict between two clients
+
+    The first client holds a WRITE_LT on the whole file. The second
+    client then requests a lock of type locktype on the whole file,
+    and gets NFS4ERR_DENIED. Any CB_NOTIFY_LOCK the second client
+    receives is recorded in the returned "notifies" list.
+    """
+    notifies = []
+    notified = threading.Event()
+    def pre_hook(arg, env):
+        notifies.append(arg)
+        notified.set()
+
+    sess1 = env.c1.new_client_session(b"%s_1" % env.testname(t))
+    res = create_file(sess1, env.testname(t))
+    check(res)
+    fh1 = res.resarray[-1].object
+    open_stateid1 = res.resarray[-2].stateid
+    res = sess1.compound([op.putfh(fh1),
+                          _new_owner_lock_op(open_stateid1, b"lock1",
+                                             WRITE_LT)])
+    check(res, msg="WRITE_LT by the first client")
+    lock_stateid1 = res.resarray[-1].lock_stateid
+
+    sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
+    sess2.client.cb_pre_hook(OP_CB_NOTIFY_LOCK, pre_hook)
+    res = open_file(sess2, env.testname(t), access=OPEN4_SHARE_ACCESS_BOTH)
+    check(res)
+    fh2 = res.resarray[-1].object
+    open_stateid2 = res.resarray[-2].stateid
+    if not res.resarray[-2].rflags & OPEN4_RESULT_MAY_NOTIFY_LOCK:
+        t.fail_support("Server did not set OPEN4_RESULT_MAY_NOTIFY_LOCK")
+
+    lock_op2 = _new_owner_lock_op(open_stateid2, b"lock2", locktype)
+    res = sess2.compound([op.putfh(fh2), lock_op2])
+    check(res, NFS4ERR_DENIED,
+          "%s while another client holds a WRITE_LT" % nfs_lock_type4[locktype])
+
+    return {"sess1": sess1, "fh1": fh1, "open_stateid1": open_stateid1,
+            "lock_stateid1": lock_stateid1,
+            "sess2": sess2, "fh2": fh2, "open_stateid2": open_stateid2,
+            "lock_op2": lock_op2,
+            "notifies": notifies, "notified": notified}
+
+def _notify_lock_release(s):
+    """Release the first client's lock and close its file"""
+    res = s["sess1"].compound([op.putfh(s["fh1"]),
+                               op.locku(WRITE_LT, 0, s["lock_stateid1"],
+                                        0, NFS4_UINT64_MAX)])
+    check(res, msg="LOCKU by the first client")
+    res = close_file(s["sess1"], s["fh1"], stateid=s["open_stateid1"])
+    check(res)
+
+def testCbNotifyLockBlocking(t, env):
+    """A blocking LOCK denied by another client's lock gets a
+    CB_NOTIFY_LOCK when that lock is released
+
+    FLAGS: callback all
+    CODE: CALLBACK2
+    """
+    s = _notify_lock_conflict(t, env, WRITEW_LT)
+    _notify_lock_release(s)
+
+    s["notified"].wait(NOTIFY_LOCK_WAIT)
+    if not s["notifies"]:
+        fail("Did not receive CB_NOTIFY_LOCK within %d seconds of LOCKU"
+             % NOTIFY_LOCK_WAIT)
+    arg = s["notifies"][0]
+    if arg.cnla_fh != s["fh2"]:
+        fail("CB_NOTIFY_LOCK has the wrong filehandle")
+    if arg.cnla_lock_owner.owner != b"lock2":
+        fail("CB_NOTIFY_LOCK has lock owner %r, expected %r" %
+             (arg.cnla_lock_owner.owner, b"lock2"))
+
+    res = s["sess2"].compound([op.putfh(s["fh2"]), s["lock_op2"]])
+    check(res, msg="WRITEW_LT retried after CB_NOTIFY_LOCK")
+    res = close_file(s["sess2"], s["fh2"], stateid=s["open_stateid2"])
+    check(res)
+
+def testCbNotifyLockNonBlocking(t, env):
+    """A non-blocking LOCK denied by another client's lock does not get
+    a CB_NOTIFY_LOCK when that lock is released
+
+    FLAGS: callback all
+    CODE: CALLBACK3
+    """
+    s = _notify_lock_conflict(t, env, WRITE_LT)
+    _notify_lock_release(s)
+
+    s["notified"].wait(NOTIFY_LOCK_WAIT)
+    if s["notifies"]:
+        fail("Received CB_NOTIFY_LOCK for a non-blocking LOCK")
+
+    res = s["sess2"].compound([op.putfh(s["fh2"]), s["lock_op2"]])
+    check(res, msg="WRITE_LT retried after the conflicting lock was released")
+    res = close_file(s["sess2"], s["fh2"], stateid=s["open_stateid2"])
+    check(res)
