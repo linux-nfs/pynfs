@@ -151,6 +151,9 @@ def scan_options(p):
                  help="Use SERVER:/DIRPATH for ROFS tests")
     g.add_option("--usefh", default=None, metavar="FH",
                  help="Use FH for certain specialized tests")
+    g.add_option("--krb5pdir", default=None, metavar="DIRPATH",
+                 help="Use SERVER:/DIRPATH, on an export that permits "
+                 "only sec=krb5p, for the SP4_MACH_CRED tests")
     p.add_option_group(g)
 
     g = OptionGroup(p, "Inter-server copy options",
@@ -295,6 +298,14 @@ def main():
                 except Exception as e:
                     p.error(e)
             setattr(opt, attr, [comp for comp in path if comp])
+
+    # --krb5pdir has no default, so the tests that need it can skip
+    if opt.krb5pdir is not None:
+        try:
+            path = nfs4lib.path_components(os.fsencode(opt.krb5pdir))
+        except Exception as e:
+            p.error(e)
+        opt.krb5pdir = [comp for comp in path if comp]
 
     # Check that --security option is valid
     # FIXME STUB

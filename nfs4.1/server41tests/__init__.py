@@ -7,6 +7,7 @@ __all__ = ["st_exchange_id.py", # draft 21
            "st_reclaim_complete.py",
            "st_secinfo_no_name.py",
            "st_secinfo.py",
+           "st_mach_cred.py",
            "st_sequence.py",
            "st_trunking.py",
            "st_open.py",
