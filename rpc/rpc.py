@@ -379,7 +379,11 @@ class RpcPipe(Pipe):
     def is_active(self):
         return self._active
 
-    def fail_pending(self, exc):
+    def _fail_call(self, defer):
+        # Each waiter raises its own instance, with its own traceback
+        defer.fill(exception=RPCConnectionClosed("connection closed"))
+
+    def fail_pending(self):
         """Mark pipe closed and fail every call that has no reply to process.
 
         release_reply() settles the calls whose replies are still being
@@ -391,7 +395,7 @@ class RpcPipe(Pipe):
             pending = [defer for xid, defer in list(self._pending.items())
                        if not self._replies[xid]]
         for defer in pending:
-            defer.fill(exception=exc)
+            self._fail_call(defer)
 
     def claim_reply(self, xid):
         """Keep fail_pending() away from a call whose reply has been read."""
@@ -410,7 +414,7 @@ class RpcPipe(Pipe):
             del self._replies[xid]
             defer = None if self._active else self._pending.get(xid)
         if defer is not None:
-            defer.fill(exception=RPCConnectionClosed("connection closed"))
+            self._fail_call(defer)
 
     def listen(self, xid, timeout=None):
         """Wait for a reply to a CALL."""
@@ -632,7 +636,7 @@ class ConnectionHandler(object):
         self.readlist -= temp
         self.errlist -= temp
         pipe = self.sockets[fd]
-        pipe.fail_pending(RPCConnectionClosed("connection closed"))
+        pipe.fail_pending()
         pipe.close()
         del self.sockets[fd]
 
