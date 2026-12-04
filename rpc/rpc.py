@@ -5,7 +5,7 @@ import socket, select
 import struct
 import threading
 import logging
-from collections import deque as Deque
+from collections import Counter, deque as Deque
 from errno import EINPROGRESS, EWOULDBLOCK, EADDRINUSE, EADDRNOTAVAIL
 
 from . import rpc_pack
@@ -359,6 +359,7 @@ class RpcPipe(Pipe):
     def __init__(self, *args, **kwargs):
         Pipe.__init__(self, *args, **kwargs)
         self._pending = {} # {xid:defer}
+        self._replies = Counter() # {xid:replies read but not yet processed}
         self._lock = threading.Lock() # Protects fields below
         self._xid = random.randint(0, 0x7fffffff)
         self.set_active()
@@ -379,12 +380,37 @@ class RpcPipe(Pipe):
         return self._active
 
     def fail_pending(self, exc):
-        """Mark pipe closed and fail every call still waiting on a reply."""
+        """Mark pipe closed and fail every call that has no reply to process.
+
+        release_reply() settles the calls whose replies are still being
+        processed.
+        """
         with self._lock:
             self._active = False
-            pending = list(self._pending.values())
+            # listen() deletes entries without the lock, so iterate a copy
+            pending = [defer for xid, defer in list(self._pending.items())
+                       if not self._replies[xid]]
         for defer in pending:
             defer.fill(exception=exc)
+
+    def claim_reply(self, xid):
+        """Keep fail_pending() away from a call whose reply has been read."""
+        with self._lock:
+            self._replies[xid] += 1
+
+    def release_reply(self, xid):
+        """Drop a claim once the reply has been processed.
+
+        On a closed pipe, a call that no reply filled fails here.
+        """
+        with self._lock:
+            self._replies[xid] -= 1
+            if self._replies[xid]:
+                return
+            del self._replies[xid]
+            defer = None if self._active else self._pending.get(xid)
+        if defer is not None:
+            defer.fill(exception=RPCConnectionClosed("connection closed"))
 
     def listen(self, xid, timeout=None):
         """Wait for a reply to a CALL."""
@@ -625,9 +651,22 @@ class ConnectionHandler(object):
         for r in records:
             log_p.log(5, "Received record from %i" % fd)
             log_p.log(2, repr(r))
-            t = threading.Thread(target=self._event_rpc_record, args=(r, s))
+            target, args = self._event_rpc_record, (r, s)
+            # Claim before the polling thread can see EOF on this pipe
+            if len(r) >= 8:
+                xid, mtype = struct.unpack_from('>LL', r)
+                if mtype == REPLY:
+                    s.claim_reply(xid)
+                    target, args = self._event_claimed_reply, (r, s, xid)
+            t = threading.Thread(target=target, args=args)
             t.setDaemon(True)
             t.start()
+
+    def _event_claimed_reply(self, record, pipe, xid):
+        try:
+            self._event_rpc_record(record, pipe)
+        finally:
+            pipe.release_reply(xid)
 
     def _event_rpc_record(self, record, pipe):
         """Deal with an incoming RPC record.
