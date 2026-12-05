@@ -158,7 +158,7 @@ def testFlexLayoutOldSeqid(t, env):
                                          layoutreturn_file4(0, NFS4_MAXFILELEN,
                                                             lo_stateid, empty_p.get_buffer())))]
     res = sess.compound(ops)
-    check(res, NFS4ERR_OLD_STATEID, "LAYOUTRETURN with an old stateid")
+    check(res, NFS4_OK, "LAYOUTRETURN with an old seqid within VALID_SEQID_RANGE")
 
     ops = [op.putfh(fh),
            op.layoutreturn(False, LAYOUT4_FLEX_FILES, LAYOUTIOMODE4_ANY,
