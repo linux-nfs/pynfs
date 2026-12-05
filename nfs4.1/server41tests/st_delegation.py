@@ -418,12 +418,18 @@ def _testCbGetattr(t, env, change=0, size=0):
 
     # create a new client session and do a GETATTR
     sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
-    slot = sess2.compound_async([op.putfh(fh), op.getattr(1<<FATTR4_CHANGE | 1<<FATTR4_SIZE |
-                                                          1<<FATTR4_TIME_ACCESS | 1<<FATTR4_TIME_MODIFY)])
+    ops = [op.putfh(fh), op.getattr(1<<FATTR4_CHANGE | 1<<FATTR4_SIZE |
+                                    1<<FATTR4_TIME_ACCESS | 1<<FATTR4_TIME_MODIFY)]
+    slot = sess2.compound_async(ops)
 
     # wait for the CB_GETATTR
     completed = cb.wait(2)
     res = sess2.listen(slot)
+    # The server may answer NFS4ERR_DELAY while it waits for the
+    # CB_GETATTR reply. If the callback has arrived, send the GETATTR
+    # again. compound() retries by itself if it gets NFS4ERR_DELAY again.
+    if completed and res.status == NFS4ERR_DELAY:
+        res = sess2.compound(ops)
     res2 = sess1.compound([op.putfh(fh), op.delegreturn(deleg.write.stateid)])
     check(res2)
     if not completed:
@@ -606,17 +612,23 @@ def testCbGetattrAfterSyncWrite(t, env):
     cbattrs[FATTR4_SIZE] = size
 
     sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
-    slot = sess2.compound_async([op.putfh(fh),
-                                 op.getattr(1<<FATTR4_CHANGE |
-                                            1<<FATTR4_SIZE |
-                                            1<<FATTR4_TIME_ACCESS |
-                                            1<<FATTR4_TIME_MODIFY)])
+    ops = [op.putfh(fh),
+           op.getattr(1<<FATTR4_CHANGE |
+                      1<<FATTR4_SIZE |
+                      1<<FATTR4_TIME_ACCESS |
+                      1<<FATTR4_TIME_MODIFY)]
+    slot = sess2.compound_async(ops)
 
     completed = cb.wait(2)
     if not completed:
         fail("CB_GETATTR not received")
 
     res = sess2.listen(slot)
+    # The server may answer NFS4ERR_DELAY while it waits for the
+    # CB_GETATTR reply. Send the GETATTR again. compound() retries by
+    # itself if it gets NFS4ERR_DELAY again.
+    if res.status == NFS4ERR_DELAY:
+        res = sess2.compound(ops)
     check(res)
     attrs3 = res.resarray[-1].obj_attributes
 
