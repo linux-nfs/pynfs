@@ -689,3 +689,21 @@ def testCloseWithOldStateid(t, env):
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
 
+def testOpenDowngradeWithOldStateid(t, env):
+    """OPEN_DOWNGRADE with the stateid of an OPEN that was since upgraded
+    should return NFS4ERR_OLD_STATEID
+
+    FLAGS: open oldid all
+    CODE: OPEN33
+    """
+    sess1 = env.c1.new_client_session(env.testname(t))
+    fh, old, stateid = _open_upgrade(sess1, env.testname(t))
+
+    ops = [op.putfh(fh), op.open_downgrade(old, 0, OPEN4_SHARE_ACCESS_READ,
+                                           OPEN4_SHARE_DENY_NONE)]
+    res = sess1.compound(ops)
+    check(res, NFS4ERR_OLD_STATEID, "OPEN_DOWNGRADE with old stateid")
+    # The open must have survived
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+
