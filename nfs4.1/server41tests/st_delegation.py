@@ -693,6 +693,22 @@ def _check_stat_same(before, after, when, change=True, modify=True,
         if check_it and compareTimes(before[attr], after[attr]) != 0:
             fail(f"{name} moved {when}: {before[attr]} -> {after[attr]}")
 
+def _time_applied(held, ts):
+    """Was the delegated time ts stored, allowing for timestamp granularity?
+
+    ts is a time from the server's clock. When it has zero nanoseconds,
+    the filesystem stamps whole seconds and may round the stored value
+    down, so accept anything up to two seconds before ts. Otherwise the
+    stored value must equal ts: a server that ignored the delegated
+    time and kept its own stamp, a fraction of a second earlier, must
+    not pass.
+    """
+    diff = ((ts.seconds - held.seconds) * 1000000000 +
+            (ts.nseconds - held.nseconds))
+    if ts.nseconds != 0:
+        return diff == 0
+    return 0 <= diff < 2000000000
+
 def _deleg_times_open(t, env, cbattrs=None, cb=None):
     """Create a file and get an OPEN_DELEGATE_WRITE_ATTRS_DELEG delegation
 
@@ -818,7 +834,7 @@ def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
     check(res)
 
     # A server may ignore a proxied time_modify that is before the file's
-    if not early_stamp and compareTimes(held[FATTR4_TIME_MODIFY], ts) != 0:
+    if not early_stamp and not _time_applied(held[FATTR4_TIME_MODIFY], ts):
         fail(f"delegated time_modify not applied: {held[FATTR4_TIME_MODIFY]} != {ts}")
     if observe:
         # RFC 9754, section 5: the SETATTR may advance time_metadata and,
@@ -907,6 +923,6 @@ def testDelegTimesTruncate(t, env):
 
     if held[FATTR4_SIZE] != 0:
         fail(f"Bad size: {held[FATTR4_SIZE]} != 0")
-    if compareTimes(held[FATTR4_TIME_MODIFY], ts) != 0:
+    if not _time_applied(held[FATTR4_TIME_MODIFY], ts):
         fail(f"delegated time_modify not applied: {held[FATTR4_TIME_MODIFY]} != {ts}")
     _check_stat_same(held, after, "after DELEGRETURN")
