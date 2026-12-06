@@ -869,15 +869,16 @@ def _deleg_times_stable_checks(t, env, sess1, fh, stateid, delegstateid,
         cbattrs[FATTR4_TIME_DELEG_MODIFY] = ts
 
         sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
-        slot = sess2.compound_async([op.putfh(fh),
-                                     op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS))])
+        getattr_ops = [op.putfh(fh),
+                       op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS))]
+        slot = sess2.compound_async(getattr_ops)
         completed = cb.wait(2)
         # The server may hold the GETATTR until the delegation is returned,
         # so don't wait for the reply if CB_GETATTR never arrived
         if not completed:
             fail("CB_GETATTR not received")
-        res = sess2.listen(slot)
-        check(res)
+        res = _retry_on_delay(sess2, sess2.listen(slot), getattr_ops)
+        check(res, msg="PUTFH+GETATTR that triggered CB_GETATTR")
         seen = res.resarray[-1].obj_attributes
 
     held = _deleg_times_return(t, sess1, env, fh, stateid, delegstateid, ts)
