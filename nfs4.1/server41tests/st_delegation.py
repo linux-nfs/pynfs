@@ -362,6 +362,13 @@ def _server_now(sess, env, name):
     check(res)
     return res.resarray[-3].obj_attributes[FATTR4_TIME_MODIFY]
 
+def _retry_on_delay(sess, res, ops):
+    # SEQUENCE and PUTFH can return NFS4ERR_DELAY too (RFC 8881,
+    # Section 15.2), so retry whichever op returned it.
+    if res.status == NFS4ERR_DELAY:
+        res = sess.compound(ops)
+    return res
+
 def _testCbGetattr(t, env, change=0, size=0):
     cb = threading.Event()
     cbattrs = {}
@@ -425,16 +432,13 @@ def _testCbGetattr(t, env, change=0, size=0):
     # wait for the CB_GETATTR
     completed = cb.wait(2)
     res = sess2.listen(slot)
-    # The server may answer NFS4ERR_DELAY while it waits for the
-    # CB_GETATTR reply. If the callback has arrived, send the GETATTR
-    # again. compound() retries by itself if it gets NFS4ERR_DELAY again.
-    if completed and res.status == NFS4ERR_DELAY:
-        res = sess2.compound(ops)
+    if completed:
+        res = _retry_on_delay(sess2, res, ops)
     res2 = sess1.compound([op.putfh(fh), op.delegreturn(deleg.write.stateid)])
     check(res2)
     if not completed:
         fail("CB_GETATTR not received")
-    check(res)
+    check(res, msg="PUTFH+GETATTR that triggered CB_GETATTR")
     attrs2 = res.resarray[-1].obj_attributes
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
@@ -612,24 +616,19 @@ def testCbGetattrAfterSyncWrite(t, env):
     cbattrs[FATTR4_SIZE] = size
 
     sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
-    ops = [op.putfh(fh),
-           op.getattr(1<<FATTR4_CHANGE |
-                      1<<FATTR4_SIZE |
-                      1<<FATTR4_TIME_ACCESS |
-                      1<<FATTR4_TIME_MODIFY)]
-    slot = sess2.compound_async(ops)
+    getattr_ops = [op.putfh(fh),
+                   op.getattr(1<<FATTR4_CHANGE |
+                              1<<FATTR4_SIZE |
+                              1<<FATTR4_TIME_ACCESS |
+                              1<<FATTR4_TIME_MODIFY)]
+    slot = sess2.compound_async(getattr_ops)
 
     completed = cb.wait(2)
     if not completed:
         fail("CB_GETATTR not received")
 
-    res = sess2.listen(slot)
-    # The server may answer NFS4ERR_DELAY while it waits for the
-    # CB_GETATTR reply. Send the GETATTR again. compound() retries by
-    # itself if it gets NFS4ERR_DELAY again.
-    if res.status == NFS4ERR_DELAY:
-        res = sess2.compound(ops)
-    check(res)
+    res = _retry_on_delay(sess2, sess2.listen(slot), getattr_ops)
+    check(res, msg="PUTFH+GETATTR that triggered CB_GETATTR")
     attrs3 = res.resarray[-1].obj_attributes
 
     claim = open_claim4(CLAIM_NULL, env.testname(t))
