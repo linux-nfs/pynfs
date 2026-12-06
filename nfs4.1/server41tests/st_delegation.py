@@ -790,16 +790,25 @@ def _deleg_times_return(t, sess, env, fh, stateid, delegstateid, ts):
            op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS)),
            op.delegreturn(delegstateid)]
     # RFC 9754, section 5: the server may reject the proxied times with
-    # NFS4ERR_DELAY instead of accepting them
-    for i in range(5):
-        res = sess.compound(ops)
-        if res.status != NFS4ERR_DELAY:
+    # NFS4ERR_DELAY instead of accepting them. Only a DELAY that left the
+    # SETATTR unapplied is retried: from SEQUENCE, so nothing ran, or from
+    # the SETATTR itself. A compound stops at its first failing op, so the
+    # last result names it. After a later op fails, the SETATTR has
+    # already taken effect and must not be sent again.
+    def delayed(res):
+        return (res.status == NFS4ERR_DELAY and
+                res.resarray[-1].resop in (OP_SEQUENCE, OP_SETATTR))
+
+    # compound() resends the whole compound on NFS4ERR_DELAY unless told not to
+    res = sess.compound(ops, handle_state_errors=False)
+    for _ in range(4):
+        if not delayed(res):
             break
-        if i < 4:
-            env.sleep(1)
-    if res.status == NFS4ERR_DELAY:
-        t.fail_support("Server kept rejecting delegated times with "
-                       "NFS4ERR_DELAY")
+        env.sleep(1)
+        res = sess.compound(ops, handle_state_errors=False)
+    if delayed(res):
+        t.fail_support("Server kept answering NFS4ERR_DELAY to the "
+                       "delegated times")
     check(res)
     return res.resarray[-2].obj_attributes
 
