@@ -682,17 +682,18 @@ _STAT_ATTRS = [FATTR4_CHANGE, FATTR4_SIZE, FATTR4_TIME_MODIFY, FATTR4_TIME_METAD
 
 def _check_stat_same(before, after, when, change=True, modify=True,
                      metadata=True, coarse=False):
-    for attr, name in ((FATTR4_CHANGE, "change"), (FATTR4_SIZE, "size")):
-        if attr == FATTR4_CHANGE and not change:
+    for attr, name, compare in ((FATTR4_CHANGE, "change", change),
+                                (FATTR4_SIZE, "size", True),
+                                (FATTR4_TIME_MODIFY, "time_modify", modify),
+                                (FATTR4_TIME_METADATA, "time_metadata",
+                                 metadata)):
+        if not compare:
             continue
-        if before[attr] != after[attr]:
-            fail(f"{name} moved {when}: {before[attr]} -> {after[attr]}")
-    for attr, name, check_it in ((FATTR4_TIME_MODIFY, "time_modify", modify),
-                                 (FATTR4_TIME_METADATA, "time_metadata",
-                                  metadata)):
-        if not check_it:
-            continue
-        if coarse and attr == FATTR4_TIME_MODIFY:
+        if attr not in before or attr not in after:
+            fail(f"{name} was not returned {when}")
+        if attr in (FATTR4_CHANGE, FATTR4_SIZE):
+            same = before[attr] == after[attr]
+        elif coarse and attr == FATTR4_TIME_MODIFY:
             # after may be before rounded down by the filesystem
             same = _time_applied(after[attr], before[attr])
         else:
