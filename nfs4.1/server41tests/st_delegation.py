@@ -797,8 +797,6 @@ def _deleg_times_return(t, sess, env, fh, stateid, delegstateid, ts):
             break
         if i < 4:
             env.sleep(1)
-    if res.status != NFS4_OK:
-        _deleg_times_release(sess, fh, stateid, delegstateid)
     if res.status == NFS4ERR_DELAY:
         t.fail_support("Server kept rejecting delegated times with "
                        "NFS4ERR_DELAY")
@@ -849,11 +847,8 @@ def _deleg_times_stable_checks(t, env, sess1, fh, stateid, delegstateid,
         # The server may hold the GETATTR until the delegation is returned,
         # so don't wait for the reply if CB_GETATTR never arrived
         if not completed:
-            _deleg_times_release(sess1, fh, stateid, delegstateid)
             fail("CB_GETATTR not received")
         res = sess2.listen(slot)
-        if res.status != NFS4_OK:
-            _deleg_times_release(sess1, fh, stateid, delegstateid)
         check(res)
         seen = res.resarray[-1].obj_attributes
 
