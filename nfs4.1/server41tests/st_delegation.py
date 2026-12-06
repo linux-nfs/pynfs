@@ -758,6 +758,19 @@ def _deleg_times_release(sess, fh, stateid, delegstateid):
     sess.compound([op.putfh(fh), op.delegreturn(delegstateid)])
     close_file(sess, fh, stateid=stateid)
 
+def _deleg_times_guard(sess, fh, stateid, delegstateid, func, *args):
+    """Call func(*args), and release the delegation and open if it raises"""
+    try:
+        func(*args)
+    except Exception:
+        # The release can raise on a transport error. Do not let that
+        # replace the failure that brought us here.
+        try:
+            _deleg_times_release(sess, fh, stateid, delegstateid)
+        except Exception:
+            pass
+        raise
+
 def _deleg_times_return(t, sess, env, fh, stateid, delegstateid, ts):
     """Return the delegation the way the Linux client does
 
@@ -788,9 +801,15 @@ def _deleg_times_return(t, sess, env, fh, stateid, delegstateid, ts):
 def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
     cb = threading.Event()
     cbattrs = {}
-    size = 5
 
     sess1, fh, stateid, delegstateid = _deleg_times_open(t, env, cbattrs, cb)
+    _deleg_times_guard(sess1, fh, stateid, delegstateid,
+                       _deleg_times_stable_checks, t, env, sess1, fh, stateid,
+                       delegstateid, cb, cbattrs, early_stamp, observe)
+
+def _deleg_times_stable_checks(t, env, sess1, fh, stateid, delegstateid,
+                               cb, cbattrs, early_stamp, observe):
+    size = 5
 
     # A client stamps mtime when the application writes, which is before
     # the WRITE reaches the server
@@ -914,7 +933,11 @@ def testDelegTimesTruncate(t, env):
     CODE: DELEG32
     """
     sess1, fh, stateid, delegstateid = _deleg_times_open(t, env)
+    _deleg_times_guard(sess1, fh, stateid, delegstateid,
+                       _deleg_times_truncate_checks, t, env, sess1, fh,
+                       stateid, delegstateid)
 
+def _deleg_times_truncate_checks(t, env, sess1, fh, stateid, delegstateid):
     res = write_file(sess1, fh, b'z' * 5, 0, delegstateid)
     check(res)
     res = sess1.compound([op.putfh(fh), op.setattr(delegstateid, {FATTR4_SIZE: 0})])
