@@ -652,3 +652,40 @@ def testOpenCreateModeACLConflict(t, env):
 
     res = close_file(sess, fh3, stateid=stateid3)
     check(res)
+
+def _open_upgrade(sess, name):
+    """OPEN a file for WRITE, then upgrade it with a second OPEN for READ
+
+    Return the file handle, and the stateids of the first and second OPEN.
+    """
+    owner = b"owner_%s" % name
+    path = sess.c.homedir + [name]
+    res = create_file(sess, owner, path, access=OPEN4_SHARE_ACCESS_WRITE)
+    check(res)
+    expect(res, seqid=1)
+    old = res.resarray[-2].stateid
+    res = open_file(sess, owner, path, access=OPEN4_SHARE_ACCESS_READ)
+    check(res)
+    expect(res, seqid=2)
+    fh = res.resarray[-1].object
+    return fh, old, res.resarray[-2].stateid
+
+def testCloseWithOldStateid(t, env):
+    """CLOSE with the stateid of an OPEN that was since upgraded
+    should return NFS4ERR_OLD_STATEID, and leave the open alive
+
+    A client can send such a CLOSE when it closes a file without knowing
+    that a parallel OPEN upgraded it (RFC 8881 section 8.2.2).
+
+    FLAGS: open oldid all
+    CODE: OPEN32
+    """
+    sess1 = env.c1.new_client_session(env.testname(t))
+    fh, old, stateid = _open_upgrade(sess1, env.testname(t))
+
+    res = close_file(sess1, fh, stateid=old)
+    check(res, NFS4ERR_OLD_STATEID, "CLOSE with old stateid")
+    # The open must have survived
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+
