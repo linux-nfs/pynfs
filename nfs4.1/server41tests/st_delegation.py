@@ -844,7 +844,7 @@ def testDelegTimesReturn(t, env):
     _testDelegTimesStable(t, env)
 
 def testDelegTimesReturnEarlyStamp(t, env):
-    """Attributes seen under a timestamp delegation survive DELEGRETURN
+    """Delegated time_modify before the WRITE stamp survives DELEGRETURN
 
     As DELEG28, but the delegated time_modify predates the server's WRITE
     stamp, as when a client stamps on write(2) and flushes later.
@@ -869,7 +869,7 @@ def testDelegTimesCbGetattr(t, env):
     _testDelegTimesStable(t, env, observe=True)
 
 def testDelegTimesCbGetattrEarlyStamp(t, env):
-    """Attributes seen through CB_GETATTR survive the holder's return
+    """CB_GETATTR time_modify before the WRITE stamp survives the return
 
     As DELEG30, but the time_modify the holder reports predates the
     server's WRITE stamp, as when a client stamps on write(2) and flushes
@@ -881,7 +881,7 @@ def testDelegTimesCbGetattrEarlyStamp(t, env):
     _testDelegTimesStable(t, env, early_stamp=True, observe=True)
 
 def testDelegTimesTruncate(t, env):
-    """Attributes seen under a timestamp delegation survive DELEGRETURN
+    """Delegated times set after a truncate survive DELEGRETURN
 
     Get a write delegation with delegated timestamps, WRITE, then truncate
     with a size-changing SETATTR, which has the server stamp c/mtime. Set a
