@@ -737,6 +737,12 @@ def _deleg_times_open(t, env, cbattrs=None, cb=None):
     caps = res.resarray[-1].obj_attributes
     if not _deleg_timestamps_offered(caps):
         t.fail_support("Server doesn't offer delegated timestamps")
+    for attr, name in ((FATTR4_TIME_MODIFY, "time_modify"),
+                       (FATTR4_TIME_METADATA, "time_metadata"),
+                       (FATTR4_TIME_DELEG_ACCESS, "time_deleg_access"),
+                       (FATTR4_TIME_DELEG_MODIFY, "time_deleg_modify")):
+        if not caps[FATTR4_SUPPORTED_ATTRS] & (1 << attr):
+            t.fail_support(f"Server doesn't support {name}")
 
     openmask = (OPEN4_SHARE_ACCESS_READ |
                 OPEN4_SHARE_ACCESS_WRITE |
