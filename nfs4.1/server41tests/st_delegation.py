@@ -740,7 +740,7 @@ def _deleg_times_release(sess, fh, stateid, delegstateid):
     sess.compound([op.putfh(fh), op.delegreturn(delegstateid)])
     close_file(sess, fh, stateid=stateid)
 
-def _deleg_times_return(sess, env, fh, stateid, delegstateid, ts):
+def _deleg_times_return(t, sess, env, fh, stateid, delegstateid, ts):
     """Return the delegation the way the Linux client does
 
     PUTFH|SETATTR(delegated times)|GETATTR|DELEGRETURN. Returns the GETATTR
@@ -751,14 +751,19 @@ def _deleg_times_return(sess, env, fh, stateid, delegstateid, ts):
                                      FATTR4_TIME_DELEG_MODIFY: ts}),
            op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS)),
            op.delegreturn(delegstateid)]
-    # The server may reject the proxied times with NFS4ERR_DELAY
+    # RFC 9754, section 5: the server may reject the proxied times with
+    # NFS4ERR_DELAY instead of accepting them
     for i in range(5):
         res = sess.compound(ops)
         if res.status != NFS4ERR_DELAY:
             break
-        env.sleep(1)
+        if i < 4:
+            env.sleep(1)
     if res.status != NFS4_OK:
         _deleg_times_release(sess, fh, stateid, delegstateid)
+    if res.status == NFS4ERR_DELAY:
+        t.fail_support("Server kept rejecting delegated times with "
+                       "NFS4ERR_DELAY")
     check(res)
     return res.resarray[-2].obj_attributes
 
@@ -803,7 +808,7 @@ def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
         check(res)
         seen = res.resarray[-1].obj_attributes
 
-    held = _deleg_times_return(sess1, env, fh, stateid, delegstateid, ts)
+    held = _deleg_times_return(t, sess1, env, fh, stateid, delegstateid, ts)
     after = do_getattrdict(sess1, fh, _STAT_ATTRS)
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
@@ -887,7 +892,7 @@ def testDelegTimesTruncate(t, env):
     env.sleep(.1)
     ts = _server_now(sess1, env, env.testname(t) + b"_clock")
 
-    held = _deleg_times_return(sess1, env, fh, stateid, delegstateid, ts)
+    held = _deleg_times_return(t, sess1, env, fh, stateid, delegstateid, ts)
     after = do_getattrdict(sess1, fh, _STAT_ATTRS)
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
