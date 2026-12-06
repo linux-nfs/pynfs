@@ -799,7 +799,10 @@ def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
         env.sleep(.1)
     res = write_file(sess1, fh, b'z' * size, 0, delegstateid)
     check(res)
-    if not early_stamp:
+    if early_stamp:
+        attrs = do_getattrdict(sess1, fh, [FATTR4_TIME_MODIFY])
+        wrote = attrs[FATTR4_TIME_MODIFY]
+    else:
         env.sleep(.1)
         ts = _server_now(sess1, env, env.testname(t) + b"_clock")
 
@@ -836,6 +839,9 @@ def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
     # A server may ignore a proxied time_modify that is before the file's
     if not early_stamp and not _time_applied(held[FATTR4_TIME_MODIFY], ts):
         fail(f"delegated time_modify not applied: {held[FATTR4_TIME_MODIFY]} != {ts}")
+    if early_stamp and compareTimes(held[FATTR4_TIME_MODIFY], wrote) < 0:
+        fail(f"time_modify went backwards: {wrote} -> "
+             f"{held[FATTR4_TIME_MODIFY]}")
     if observe:
         # RFC 9754, section 5: the SETATTR may advance time_metadata and,
         # in turn, change, so neither is compared. A time_modify that
