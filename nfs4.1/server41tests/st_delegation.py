@@ -37,6 +37,19 @@ def _create_file_with_deleg(sess, name, access):
     fh, stateid, deleg = __create_file_with_deleg(sess, name, access)
     return (fh, stateid)
 
+def _deleg_timestamps_offered(caps):
+    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS?
+
+    caps holds FATTR4_SUPPORTED_ATTRS and FATTR4_OPEN_ARGUMENTS.
+    """
+    if not caps[FATTR4_SUPPORTED_ATTRS] & (1 << FATTR4_OPEN_ARGUMENTS):
+        return False
+    open_args = caps.get(FATTR4_OPEN_ARGUMENTS)
+    if open_args is None:
+        return False
+    want = open_args.oa_share_access_want
+    return bool(want & (1 << OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS))
+
 def _testDeleg(t, env, openaccess, want, breakaccess, sec = None, sec2 = None):
     recall = threading.Event()
     def pre_hook(arg, env):
@@ -369,9 +382,8 @@ def _testCbGetattr(t, env, change=0, size=0):
                 OPEN4_SHARE_ACCESS_WRITE |
                 OPEN4_SHARE_ACCESS_WANT_WRITE_DELEG)
 
-    if caps[FATTR4_SUPPORTED_ATTRS] & (1 << FATTR4_OPEN_ARGUMENTS):
-        if caps[FATTR4_OPEN_ARGUMENTS].oa_share_access_want & OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS:
-            openmask |= 1<<OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS
+    if _deleg_timestamps_offered(caps):
+        openmask |= 1<<OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS
 
     fh, stateid, deleg = __create_file_with_deleg(sess1, env.testname(t), openmask)
     delegtype = deleg.delegation_type
@@ -559,9 +571,8 @@ def testCbGetattrAfterSyncWrite(t, env):
                 OPEN4_SHARE_ACCESS_WRITE |
                 OPEN4_SHARE_ACCESS_WANT_WRITE_DELEG)
 
-    if caps[FATTR4_SUPPORTED_ATTRS] & (1 << FATTR4_OPEN_ARGUMENTS):
-        if caps[FATTR4_OPEN_ARGUMENTS].oa_share_access_want & OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS:
-            openmask |= 1<<OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS
+    if _deleg_timestamps_offered(caps):
+        openmask |= 1<<OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS
 
     fh, stateid, deleg = __create_file_with_deleg(sess1, env.testname(t), openmask)
     delegtype = deleg.delegation_type
@@ -698,9 +709,7 @@ def _deleg_times_open(t, env, cbattrs=None, cb=None):
                                                          FATTR4_OPEN_ARGUMENTS]))])
     check(res)
     caps = res.resarray[-1].obj_attributes
-    if (not caps[FATTR4_SUPPORTED_ATTRS] & (1 << FATTR4_OPEN_ARGUMENTS) or
-        not caps[FATTR4_OPEN_ARGUMENTS].oa_share_access_want &
-            (1 << OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS)):
+    if not _deleg_timestamps_offered(caps):
         t.fail_support("Server doesn't offer delegated timestamps")
 
     openmask = (OPEN4_SHARE_ACCESS_READ |
