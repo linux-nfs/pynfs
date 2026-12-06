@@ -681,7 +681,7 @@ def testCbGetattrAfterSyncWrite(t, env):
 _STAT_ATTRS = [FATTR4_CHANGE, FATTR4_SIZE, FATTR4_TIME_MODIFY, FATTR4_TIME_METADATA]
 
 def _check_stat_same(before, after, when, change=True, modify=True,
-                     metadata=True):
+                     metadata=True, coarse=False):
     for attr, name in ((FATTR4_CHANGE, "change"), (FATTR4_SIZE, "size")):
         if attr == FATTR4_CHANGE and not change:
             continue
@@ -690,7 +690,14 @@ def _check_stat_same(before, after, when, change=True, modify=True,
     for attr, name, check_it in ((FATTR4_TIME_MODIFY, "time_modify", modify),
                                  (FATTR4_TIME_METADATA, "time_metadata",
                                   metadata)):
-        if check_it and compareTimes(before[attr], after[attr]) != 0:
+        if not check_it:
+            continue
+        if coarse and attr == FATTR4_TIME_MODIFY:
+            # after may be before rounded down by the filesystem
+            same = _time_applied(after[attr], before[attr])
+        else:
+            same = compareTimes(before[attr], after[attr]) == 0
+        if not same:
             fail(f"{name} moved {when}: {before[attr]} -> {after[attr]}")
 
 def _time_applied(held, ts):
@@ -868,7 +875,7 @@ def _deleg_times_stable_checks(t, env, sess1, fh, stateid, delegstateid,
         # server need not have shown it to the second client either.
         _check_stat_same(seen, held, "when the holder set the times it "
                          "reported in CB_GETATTR", change=False,
-                         modify=not early_stamp, metadata=False)
+                         modify=not early_stamp, metadata=False, coarse=True)
     _check_stat_same(held, after, "after DELEGRETURN")
 
 def testDelegTimesReturn(t, env):
