@@ -680,15 +680,17 @@ def testCbGetattrAfterSyncWrite(t, env):
 # Attributes that a stat-based cache (e.g. git's index) records
 _STAT_ATTRS = [FATTR4_CHANGE, FATTR4_SIZE, FATTR4_TIME_MODIFY, FATTR4_TIME_METADATA]
 
-def _check_stat_same(before, after, when, change=True):
+def _check_stat_same(before, after, when, change=True, modify=True,
+                     metadata=True):
     for attr, name in ((FATTR4_CHANGE, "change"), (FATTR4_SIZE, "size")):
         if attr == FATTR4_CHANGE and not change:
             continue
         if before[attr] != after[attr]:
             fail(f"{name} moved {when}: {before[attr]} -> {after[attr]}")
-    for attr, name in ((FATTR4_TIME_MODIFY, "time_modify"),
-                       (FATTR4_TIME_METADATA, "time_metadata")):
-        if compareTimes(before[attr], after[attr]) != 0:
+    for attr, name, check_it in ((FATTR4_TIME_MODIFY, "time_modify", modify),
+                                 (FATTR4_TIME_METADATA, "time_metadata",
+                                  metadata)):
+        if check_it and compareTimes(before[attr], after[attr]) != 0:
             fail(f"{name} moved {when}: {before[attr]} -> {after[attr]}")
 
 def _deleg_times_open(t, env, cbattrs=None, cb=None):
@@ -819,9 +821,13 @@ def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
     if not early_stamp and compareTimes(held[FATTR4_TIME_MODIFY], ts) != 0:
         fail(f"delegated time_modify not applied: {held[FATTR4_TIME_MODIFY]} != {ts}")
     if observe:
-        # The SETATTR replaces the server's WRITE stamp, so change may move
+        # RFC 9754, section 5: the SETATTR may advance time_metadata and,
+        # in turn, change, so neither is compared. A time_modify that
+        # predates the file's own is ignored by the SETATTR, so the
+        # server need not have shown it to the second client either.
         _check_stat_same(seen, held, "when the holder set the times it "
-                         "reported in CB_GETATTR", change=False)
+                         "reported in CB_GETATTR", change=False,
+                         modify=not early_stamp, metadata=False)
     _check_stat_same(held, after, "after DELEGRETURN")
 
 def testDelegTimesReturn(t, env):
