@@ -62,7 +62,8 @@ def _testDeleg(t, env, openaccess, want, breakaccess, sec = None, sec2 = None):
     sess1.client.cb_pre_hook(OP_CB_RECALL, pre_hook)
     sess1.client.cb_post_hook(OP_CB_RECALL, post_hook)
     if sec2:
-        sess1.compound([op.backchannel_ctl(env.c1.prog, sec2)])
+        res = sess1.compound([op.backchannel_ctl(env.c1.prog, sec2)])
+        check(res, msg="BACKCHANNEL_CTL")
     fh, stateid = _create_file_with_deleg(sess1, env.testname(t), openaccess | want)
     sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
     claim = open_claim4(CLAIM_NULL, env.testname(t))
@@ -361,6 +362,13 @@ def _server_now(sess, env, name):
     check(res)
     return res.resarray[-3].obj_attributes[FATTR4_TIME_MODIFY]
 
+def _retry_on_delay(sess, res, ops):
+    # SEQUENCE and PUTFH can return NFS4ERR_DELAY too (RFC 8881,
+    # Section 15.2), so retry whichever op returned it.
+    if res.status == NFS4ERR_DELAY:
+        res = sess.compound(ops)
+    return res
+
 def _testCbGetattr(t, env, change=0, size=0):
     cb = threading.Event()
     cbattrs = {}
@@ -417,17 +425,20 @@ def _testCbGetattr(t, env, change=0, size=0):
 
     # create a new client session and do a GETATTR
     sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
-    slot = sess2.compound_async([op.putfh(fh), op.getattr(1<<FATTR4_CHANGE | 1<<FATTR4_SIZE |
-                                                          1<<FATTR4_TIME_ACCESS | 1<<FATTR4_TIME_MODIFY)])
+    ops = [op.putfh(fh), op.getattr(1<<FATTR4_CHANGE | 1<<FATTR4_SIZE |
+                                    1<<FATTR4_TIME_ACCESS | 1<<FATTR4_TIME_MODIFY)]
+    slot = sess2.compound_async(ops)
 
     # wait for the CB_GETATTR
     completed = cb.wait(2)
     res = sess2.listen(slot)
+    if completed:
+        res = _retry_on_delay(sess2, res, ops)
     res2 = sess1.compound([op.putfh(fh), op.delegreturn(deleg.write.stateid)])
     check(res2)
     if not completed:
         fail("CB_GETATTR not received")
-    check(res)
+    check(res, msg="PUTFH+GETATTR that triggered CB_GETATTR")
     attrs2 = res.resarray[-1].obj_attributes
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
@@ -605,18 +616,19 @@ def testCbGetattrAfterSyncWrite(t, env):
     cbattrs[FATTR4_SIZE] = size
 
     sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
-    slot = sess2.compound_async([op.putfh(fh),
-                                 op.getattr(1<<FATTR4_CHANGE |
-                                            1<<FATTR4_SIZE |
-                                            1<<FATTR4_TIME_ACCESS |
-                                            1<<FATTR4_TIME_MODIFY)])
+    getattr_ops = [op.putfh(fh),
+                   op.getattr(1<<FATTR4_CHANGE |
+                              1<<FATTR4_SIZE |
+                              1<<FATTR4_TIME_ACCESS |
+                              1<<FATTR4_TIME_MODIFY)]
+    slot = sess2.compound_async(getattr_ops)
 
     completed = cb.wait(2)
     if not completed:
         fail("CB_GETATTR not received")
 
-    res = sess2.listen(slot)
-    check(res)
+    res = _retry_on_delay(sess2, sess2.listen(slot), getattr_ops)
+    check(res, msg="PUTFH+GETATTR that triggered CB_GETATTR")
     attrs3 = res.resarray[-1].obj_attributes
 
     claim = open_claim4(CLAIM_NULL, env.testname(t))
@@ -857,15 +869,16 @@ def _deleg_times_stable_checks(t, env, sess1, fh, stateid, delegstateid,
         cbattrs[FATTR4_TIME_DELEG_MODIFY] = ts
 
         sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
-        slot = sess2.compound_async([op.putfh(fh),
-                                     op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS))])
+        getattr_ops = [op.putfh(fh),
+                       op.getattr(nfs4lib.list2bitmap(_STAT_ATTRS))]
+        slot = sess2.compound_async(getattr_ops)
         completed = cb.wait(2)
         # The server may hold the GETATTR until the delegation is returned,
         # so don't wait for the reply if CB_GETATTR never arrived
         if not completed:
             fail("CB_GETATTR not received")
-        res = sess2.listen(slot)
-        check(res)
+        res = _retry_on_delay(sess2, sess2.listen(slot), getattr_ops)
+        check(res, msg="PUTFH+GETATTR that triggered CB_GETATTR")
         seen = res.resarray[-1].obj_attributes
 
     held = _deleg_times_return(t, sess1, env, fh, stateid, delegstateid, ts)
