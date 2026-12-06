@@ -773,7 +773,6 @@ def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
     size = 5
 
     sess1, fh, stateid, delegstateid = _deleg_times_open(t, env, cbattrs, cb)
-    attrs1 = do_getattrdict(sess1, fh, [FATTR4_CHANGE])
 
     # A client stamps mtime when the application writes, which is before
     # the WRITE reaches the server
@@ -787,8 +786,11 @@ def _testDelegTimesStable(t, env, early_stamp=False, observe=False):
         ts = _server_now(sess1, env, env.testname(t) + b"_clock")
 
     if observe:
-        # No need to bump FATTR4_CHANGE because we've already flushed our data
-        cbattrs[FATTR4_CHANGE] = attrs1[FATTR4_CHANGE]
+        # The holder has modified the file, so report a change attribute
+        # that differs from the server's, as a client that tracks its
+        # own change attribute does
+        attrs1 = do_getattrdict(sess1, fh, [FATTR4_CHANGE])
+        cbattrs[FATTR4_CHANGE] = attrs1[FATTR4_CHANGE] + 1
         cbattrs[FATTR4_SIZE] = size
         cbattrs[FATTR4_TIME_DELEG_ACCESS] = ts
         cbattrs[FATTR4_TIME_DELEG_MODIFY] = ts
