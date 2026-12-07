@@ -662,8 +662,7 @@ class ConnectionHandler(object):
                 if mtype == REPLY:
                     s.claim_reply(xid)
                     target, args = self._event_claimed_reply, (r, s, xid)
-            t = threading.Thread(target=target, args=args)
-            t.setDaemon(True)
+            t = threading.Thread(target=target, args=args, daemon=True)
             t.start()
 
     def _event_claimed_reply(self, record, pipe, xid):
@@ -1016,8 +1015,8 @@ class Client(ConnectionHandler):
         self.secureport = secureport
 
         # Start polling
-        t = threading.Thread(target=self.start, name="PollingThread")
-        t.setDaemon(True)
+        t = threading.Thread(target=self.start, name="PollingThread",
+                             daemon=True)
         t.start()
 
     def send_call(self, pipe, procedure, data=b'', credinfo=None,
