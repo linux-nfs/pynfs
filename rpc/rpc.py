@@ -430,7 +430,7 @@ class RpcPipe(Pipe):
         header = p.get_buffer()
         self.push_record(header + data)
 
-    def send_reply(self, xid, body, proc_response=""):
+    def send_reply(self, xid, body, proc_response=b''):
         log_t.debug("send_reply\nbody = %r\ndata=%r", body, proc_response)
         msg = rpc_msg(xid, rpc_msg_body(REPLY, rbody=body))
         self.rpc_send(msg, proc_response)
