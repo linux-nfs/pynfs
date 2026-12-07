@@ -80,7 +80,7 @@ def testCreateNewAttr(t, env):
     res = sess.compound([op.putfh(fh), op.getxattr(key)])
     check(res)
     if value != res.resarray[-1].gxr_value:
-        fail("Returned value doesn't")
+        fail("Returned value doesn't match with expected one.")
 
 def testCreateNewIfMissingAttr(t, env):
     """Server MUST update existing attribute with SETXATTR4_EITHER.
