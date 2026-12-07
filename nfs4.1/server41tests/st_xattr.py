@@ -262,13 +262,22 @@ def testListAttrs(t, env):
         res = sess.compound([op.putfh(fh), op.setxattr(SETXATTR4_CREATE, key.encode("UTF-8"), value)])
         check(res)
 
-    res = sess.compound([op.putfh(fh), op.listxattrs(0, 8192)])
-    check(res)
+    xattrs = []
+    cookie = 0
+    while True:
+        res = sess.compound([op.putfh(fh), op.listxattrs(cookie, 8192)])
+        check(res)
+        resok = res.resarray[-1]
+        xattrs += [key.decode("UTF-8") for key in resok.lxr_names]
+        if resok.lxr_eof:
+            break
+        if len(resok.lxr_names) == 0:
+            fail("LISTXATTRS returned no names and eof is FALSE")
+        cookie = resok.lxr_cookie
 
-    xattrs = [key.decode("UTF-8") for key in res.resarray[-1].lxr_names]
     if len(xattrs) != len(keys):
-        fail("Invalid number of entries returuned <expected> %d, <actual> %d" % (len(keys), len(xattrs)))
+        fail("Invalid number of entries returned <expected> %d, <actual> %d" % (len(keys), len(xattrs)))
 
     for key in keys:
         if key not in xattrs:
-            fail("Unexpected attribute received %s" % key)
+            fail("Attribute %s missing from LISTXATTRS reply" % key)
