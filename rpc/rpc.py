@@ -152,7 +152,7 @@ class DeferredData(object):
     def wait(self, timeout=300):
         """Wait for data to be filled in"""
         self._filled.wait(timeout)
-        if not self._filled.isSet():
+        if not self._filled.is_set():
             raise RPCTimeout
         if self._exception is not None:
             raise self._exception
