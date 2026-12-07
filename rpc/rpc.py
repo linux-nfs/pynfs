@@ -479,7 +479,7 @@ class RpcPipe(Pipe):
                 # Unsure what to do here.
                 # FRED - what is the point of verifier, if this can occur?
                 exc = RPCError("Failed to unsecure data in reply")
-        log_t.debug("Filling deferral %i" % msg.xid)
+        log_t.debug("Filling deferral %i", msg.xid)
         reply = (msg, msg_data) # The return value of self.listen()
         deferred.fill(reply, exc)
 
@@ -644,7 +644,7 @@ class ConnectionHandler(object):
         """Data is waiting to be written."""
         if self.sockets[fd].flush_pipe():
             self.writelist.remove(fd)
-            log_p.log(5, "Finished writing to %i" % fd)
+            log_p.log(5, "Finished writing to %i", fd)
 
     def _event_read(self, records, fd):
         """Data is waiting to be read.
@@ -653,7 +653,7 @@ class ConnectionHandler(object):
         """
         s = self.sockets[fd]
         for r in records:
-            log_p.log(5, "Received record from %i" % fd)
+            log_p.log(5, "Received record from %i", fd)
             log_p.log(2, "%r", r)
             target, args = self._event_rpc_record, (r, s)
             # Claim before the polling thread can see EOF on this pipe
