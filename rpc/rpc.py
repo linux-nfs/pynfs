@@ -458,7 +458,7 @@ class RpcPipe(Pipe):
         try:
             # This should match a CALL made with self.send_call
             deferred = self._pending[msg.xid]
-        except IndexError:
+        except KeyError:
             log_t.warn("Reply with unexpected xid=%i" % msg.xid)
             raise
         exc = None # Exception that will be raised in calling thread
