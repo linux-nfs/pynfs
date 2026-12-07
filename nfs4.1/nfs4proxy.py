@@ -164,7 +164,7 @@ class NFS4Proxy(rpc.Server):
         try:
             self.forward_call(calldata=b"", callback=callback, procedure=0)
             return rpc.SUCCESS, b''
-        except rpc.RPCTimeout:
+        except (rpc.RPCTimeout, rpc.RPCConnectionClosed):
             log.critical("Error: cannot connect to destination server")
             return rpc.GARBAGE_ARGS, None
 
@@ -237,7 +237,7 @@ class NFS4Proxy(rpc.Server):
         calldata = packer.get_buffer()
         try:
             ret_data = self.forward_call(calldata, callback)
-        except rpc.RPCTimeout:
+        except (rpc.RPCTimeout, rpc.RPCConnectionClosed):
             log.critical("Error: cannot connect to destination server")
             return rpc.GARBAGE_ARGS, None
         # stage 4: data in XDR as returned by the server

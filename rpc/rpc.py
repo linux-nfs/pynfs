@@ -5,8 +5,8 @@ import socket, select
 import struct
 import threading
 import logging
-from collections import deque as Deque
-from errno import EINPROGRESS, EWOULDBLOCK, EADDRINUSE
+from collections import Counter, deque as Deque
+from errno import EINPROGRESS, EWOULDBLOCK, EADDRINUSE, EADDRNOTAVAIL
 
 from . import rpc_pack
 from .rpc_const import *
@@ -32,6 +32,9 @@ class RPCError(Exception):
     pass
 
 class RPCTimeout(RPCError):
+    pass
+
+class RPCConnectionClosed(RPCError):
     pass
 
 class RPCAcceptError(RPCError):
@@ -141,6 +144,7 @@ class DeferredData(object):
     """
     def __init__(self, msg=None):
         self._filled = threading.Event()
+        self._lock = threading.Lock()
         self.data = None
         self._exception = None
         self.msg = msg # Data that thread calling fill might need
@@ -157,10 +161,14 @@ class DeferredData(object):
         """Fill with data, and flag that this has been done.
 
         Caller should no longer reference the object afterwards.
+        Only the first fill takes effect.
         """
-        self._exception = exception
-        self.data = data
-        self._filled.set()
+        with self._lock:
+            if self._filled.is_set():
+                return
+            self._exception = exception
+            self.data = data
+            self._filled.set()
 
 class Alarm(object):
     """A method of notifying select loop that there is data waiting"""
@@ -351,6 +359,7 @@ class RpcPipe(Pipe):
     def __init__(self, *args, **kwargs):
         Pipe.__init__(self, *args, **kwargs)
         self._pending = {} # {xid:defer}
+        self._replies = Counter() # {xid:replies read but not yet processed}
         self._lock = threading.Lock() # Protects fields below
         self._xid = random.randint(0, 0x7fffffff)
         self.set_active()
@@ -369,6 +378,43 @@ class RpcPipe(Pipe):
 
     def is_active(self):
         return self._active
+
+    def _fail_call(self, defer):
+        # Each waiter raises its own instance, with its own traceback
+        defer.fill(exception=RPCConnectionClosed("connection closed"))
+
+    def fail_pending(self):
+        """Mark pipe closed and fail every call that has no reply to process.
+
+        release_reply() settles the calls whose replies are still being
+        processed.
+        """
+        with self._lock:
+            self._active = False
+            # listen() deletes entries without the lock, so iterate a copy
+            pending = [defer for xid, defer in list(self._pending.items())
+                       if not self._replies[xid]]
+        for defer in pending:
+            self._fail_call(defer)
+
+    def claim_reply(self, xid):
+        """Keep fail_pending() away from a call whose reply has been read."""
+        with self._lock:
+            self._replies[xid] += 1
+
+    def release_reply(self, xid):
+        """Drop a claim once the reply has been processed.
+
+        On a closed pipe, a call that no reply filled fails here.
+        """
+        with self._lock:
+            self._replies[xid] -= 1
+            if self._replies[xid]:
+                return
+            del self._replies[xid]
+            defer = None if self._active else self._pending.get(xid)
+        if defer is not None:
+            self._fail_call(defer)
 
     def listen(self, xid, timeout=None):
         """Wait for a reply to a CALL."""
@@ -400,7 +446,10 @@ class RpcPipe(Pipe):
         msg = rpc_msg(xid, rpc_msg_body(CALL, body))
         data = sec.secure_data(cred, data)
         # Store info needed be receiving thread to match and verify reply
-        self._pending[xid] = DeferredData((cred, sec))
+        with self._lock:
+            if not self._active:
+                raise RPCConnectionClosed("connection closed")
+            self._pending[xid] = DeferredData((cred, sec))
         self.rpc_send(msg, data)
         return xid
 
@@ -477,6 +526,9 @@ class ConnectionHandler(object):
 
     def _buzz_write_ready(self, pipe):
         """Pipe has data ready to be sent out"""
+        if not pipe.is_active():
+            # Closed by _event_close(); its fileno() is now -1
+            return
         pipe.pop_record(self.wsize)
         self.writelist.add(pipe.fileno())
 
@@ -512,11 +564,16 @@ class ConnectionHandler(object):
                 log_p.warn(1, "polling error from %i" % fd)
                 # STUB - now what?
             for fd in w:
+                if fd not in self.sockets:
+                    continue
                 try:
                     self._event_write(fd)
                 except socket.error as e:
                     self._event_close(fd)
             for fd in r:
+                if fd not in self.sockets:
+                    # Closed earlier in this pass
+                    continue
                 if fd in self.listeners:
                     try:
                         self._event_connect_incoming(fd)
@@ -529,7 +586,7 @@ class ConnectionHandler(object):
                         try:
                             switch[c](data)
                         except socket.error as e:
-                            self._event_close(fd)
+                            log_p.error("alarm command %i failed: %s" % (c, e))
                 else:
                     try:
                         data = self.sockets[fd].recv_records(self.rsize)
@@ -578,8 +635,9 @@ class ConnectionHandler(object):
         self.writelist -= temp
         self.readlist -= temp
         self.errlist -= temp
-        self.sockets[fd].clear_active()
-        self.sockets[fd].close()
+        pipe = self.sockets[fd]
+        pipe.fail_pending()
+        pipe.close()
         del self.sockets[fd]
 
     def _event_write(self, fd):
@@ -597,9 +655,22 @@ class ConnectionHandler(object):
         for r in records:
             log_p.log(5, "Received record from %i" % fd)
             log_p.log(2, repr(r))
-            t = threading.Thread(target=self._event_rpc_record, args=(r, s))
+            target, args = self._event_rpc_record, (r, s)
+            # Claim before the polling thread can see EOF on this pipe
+            if len(r) >= 8:
+                xid, mtype = struct.unpack_from('>LL', r)
+                if mtype == REPLY:
+                    s.claim_reply(xid)
+                    target, args = self._event_claimed_reply, (r, s, xid)
+            t = threading.Thread(target=target, args=args)
             t.setDaemon(True)
             t.start()
+
+    def _event_claimed_reply(self, record, pipe, xid):
+        try:
+            self._event_rpc_record(record, pipe)
+        finally:
+            pipe.release_reply(xid)
 
     def _event_rpc_record(self, record, pipe):
         """Deal with an incoming RPC record.
@@ -812,21 +883,31 @@ class ConnectionHandler(object):
         """
         log_t.info("Called connect(%r)" % (address,))
         host, port = address
+        s = None
         err = None
         for res in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
             af, socktype, proto, cannonname, sa = res
-            sock = None
-            try:
-                s = socket.socket(af, socktype, proto)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                if secure:
-                    self.bindsocket(s)
-                s.connect(sa)
-                err = None
+            lport = 1
+            while s is None:
+                try:
+                    s = socket.socket(af, socktype, proto)
+                    if secure:
+                        lport = self.bindsocket(s, lport)
+                    s.connect(sa)
+                except OSError as e:
+                    err = e
+                    if s is not None:
+                        s.close()
+                        s = None
+                    # A local port in TIME_WAIT with this peer can still bind
+                    if secure and e.errno == EADDRNOTAVAIL and lport < 1023:
+                        lport += 1
+                        continue
+                    break
+            if s is not None:
                 break
-            except:
-                if s is not None:
-                    s.close()
+        if s is None:
+            raise err or OSError("no addresses for %r" % (host,))
 
         s.setblocking(0)
         pipe = RpcPipe(s, self._alarm)
@@ -838,13 +919,13 @@ class ConnectionHandler(object):
         return pipe
 
     def bindsocket(self, s, port=1):
-        """Scan up through ports, looking for one we can bind to"""
+        """Scan up through ports, returning the first one we can bind to"""
         # This is necessary when we need to use a 'secure' port
         using = port
         while 1:
             try:
                 s.bind(('', using))
-                return
+                return using
             except OSError as why:
                 if why.errno == EADDRINUSE:
                     using += 1
