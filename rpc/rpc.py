@@ -699,7 +699,7 @@ class ConnectionHandler(object):
             self._event_rpc_call(msg, msg_data, pipe)
         else:
             # Shouldn't get here, but doesn't hurt
-            log_t.error("Received rpc_record with msg.type=%i" % msg.type)
+            log_t.error("Received rpc_record with msg.mtype=%i", msg.mtype)
             self._notify_drop()
 
     def _event_rpc_reply(self, msg, msg_data, pipe):
