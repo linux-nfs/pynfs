@@ -459,14 +459,14 @@ class RpcPipe(Pipe):
             # This should match a CALL made with self.send_call
             deferred = self._pending[msg.xid]
         except KeyError:
-            log_t.warn("Reply with unexpected xid=%i" % msg.xid)
+            log_t.warning("Reply with unexpected xid=%i", msg.xid)
             raise
         exc = None # Exception that will be raised in calling thread
         cred, sec = deferred.msg # This was set in self.send_call()
         try:
             sec.check_reply_verf(msg, cred, msg_data)
         except Exception:
-            log_t.warn("Reply did not pass verifier checks", exc_info=True)
+            log_t.warning("Reply did not pass verifier checks", exc_info=True)
             raise
         if msg.stat == MSG_DENIED:
             exc = RPCDeniedError(msg.rreply)
@@ -685,7 +685,7 @@ class ConnectionHandler(object):
             # Remember length of the header
             msg.length = p.get_position()
         except (rpc_pack.XDRError, EOFError) as e:
-            log_t.warn("XDRError: %s, dropping packet" % e)
+            log_t.warning("XDRError: %s, dropping packet", e)
             log_t.debug("unpacking raised the following error", exc_info=True)
             self._notify_drop()
             return # Drop incorrectly encoded packets
@@ -738,23 +738,23 @@ class ConnectionHandler(object):
             except rpclib.RPCFlowContol:
                 raise
             except Exception:
-                log_t.warn("Problem with incoming call, returning AUTH_FAILED",
-                           exc_info=True)
+                log_t.warning("Problem with incoming call, returning AUTH_FAILED",
+                              exc_info=True)
                 raise rpclib.RPCDeniedReply(AUTH_ERROR, AUTH_FAILED)
             # Call has been ACCEPTED, now check for reasons not to succeed
             sec = call_info.credinfo.sec
             msg_data = sec.unsecure_data(msg.body.cred, msg_data)
             if not self._check_program(msg.prog):
-                log_t.warn("PROG_UNAVAIL, do not support prog=%i" % msg.prog)
+                log_t.warning("PROG_UNAVAIL, do not support prog=%i", msg.prog)
                 raise rpclib.RPCUnsuccessfulReply(PROG_UNAVAIL)
             low, hi = self._version_range(msg.prog)
             if not self._check_version(low, hi, msg.vers):
-                log_t.warn("PROG_MISMATCH, do not support vers=%i" % msg.vers)
+                log_t.warning("PROG_MISMATCH, do not support vers=%i", msg.vers)
                 raise rpclib.RPCUnsuccessfulReply(PROG_MISMATCH, (low, hi))
             method = self._find_method(msg)
             if method is None:
-                log_t.warn("PROC_UNAVAIL for vers=%i, proc=%i" %
-                           (msg.vers, msg.proc))
+                log_t.warning("PROC_UNAVAIL for vers=%i, proc=%i",
+                              msg.vers, msg.proc)
                 raise rpclib.RPCUnsuccessfulReply(PROC_UNAVAIL)
             # Everything looks good at this layer, time to do the call
             tuple = method(msg_data, call_info)
@@ -778,7 +778,7 @@ class ConnectionHandler(object):
         except rpclib.RPCFlowContol as e:
             body, data = e.body()
         except Exception:
-            log_t.warn("Unexpected exception", exc_info=True)
+            log_t.warning("Unexpected exception", exc_info=True)
             body, data = rpclib.RPCUnsuccessfulReply(SYSTEM_ERR).body()
         else:
             try:
@@ -794,7 +794,7 @@ class ConnectionHandler(object):
 
     def _notify_drop(self):
         """Debugging hook called when a request is dropped."""
-        log_t.warn("Dropped request")
+        log_t.warning("Dropped request")
 
     def _find_method(self, msg):
         """Returns function that should handle an incoming call.
@@ -822,7 +822,7 @@ class ConnectionHandler(object):
     def _check_rpcvers(self, msg):
         """Returns True if rpcvers is ok, otherwise sends out MSG_DENIED"""
         if msg.rpcvers not in self.rpcversions:
-            log_t.warn("RPC_MISMATCH, do not support vers=%i" % msg.rpcvers)
+            log_t.warning("RPC_MISMATCH, do not support vers=%i", msg.rpcvers)
             raise rpclib.RPCDeniedReply(RPC_MISMATCH,
                                         (min(self.rpcversions),
                                          max(self.rpcversions)))
@@ -837,10 +837,10 @@ class ConnectionHandler(object):
         try:
             sec = self.sec_flavors[msg.cred.flavor]
         except KeyError:
-            log_t.warn("AUTH_ERROR: Unsupported flavor %i" % msg.cred.flavor)
+            log_t.warning("AUTH_ERROR: Unsupported flavor %i", msg.cred.flavor)
             if msg.proc == 0 and msg.cred.flavor == AUTH_NONE:
                 # RFC 1831 section 11.1 says "by convention" should allow this
-                log_t.warn("Allowing NULL proc through anyway")
+                log_t.warning("Allowing NULL proc through anyway")
                 sec = security.klass(AUTH_NONE)()
             else:
                 raise rpclib.RPCDeniedReply(AUTH_ERROR, AUTH_FAILED)
