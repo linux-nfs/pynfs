@@ -561,7 +561,7 @@ class ConnectionHandler(object):
             r,w,e = select.select(self.readlist, self.writelist, self.errlist)
             log_p.log(5, "Woke with: %s, %s, %s", r, w, e)
             for fd in e:
-                log_p.warn(1, "polling error from %i" % fd)
+                log_p.warning("polling error from %i", fd)
                 # STUB - now what?
             for fd in w:
                 if fd not in self.sockets:
