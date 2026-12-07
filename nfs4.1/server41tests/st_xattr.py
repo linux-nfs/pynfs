@@ -14,7 +14,7 @@ current_stateid = stateid4(1, b'\0' * 12)
 
 def _probeXattrSupport(t, sess):
     res = sess.compound(use_obj(sess.c.homedir) +
-                        [op.getattr(1 << FATTR4_SUPPORTED_ATTRS|1 <<FATTR4_XATTR_SUPPORT)])
+                        [op.getattr(1 << FATTR4_SUPPORTED_ATTRS | 1 << FATTR4_XATTR_SUPPORT)])
     check(res)
 
     if FATTR4_SUPPORTED_ATTRS not in res.resarray[-1].obj_attributes:
