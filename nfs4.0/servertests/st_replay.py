@@ -318,11 +318,10 @@ def testFailedOpenConfirmReplay(t, env):
            op.open_confirm(_old_stateid(stateid), c.get_seqid(owner))]
     res = c.compound(ops)
     check(res, NFS4ERR_OLD_STATEID, "OPEN_CONFIRM with an old stateid")
-    c.advance_seqid(owner, res)
     _resend(c, ops, NFS4ERR_OLD_STATEID, "Resend of the failed OPEN_CONFIRM")
-    res = c.compound([op.putfh(fh),
-                      op.open_confirm(stateid, c.get_seqid(owner))])
-    check(res, msg="OPEN_CONFIRM with seqid N+1 after the resend")
+    # No OPEN_CONFIRM follows at seqid N+1. RFC 7530 Section 16.18.4
+    # requires OPEN_CONFIRM's seqid to be one greater than the OPEN's,
+    # and a server that sees any other value releases the open.
 
 def testFailedOpenDowngradeReplay(t, env):
     """REPLAY a failed OPEN_DOWNGRADE (INVAL), new xid
