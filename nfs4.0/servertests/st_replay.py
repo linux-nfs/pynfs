@@ -254,9 +254,9 @@ def testOpenConfirmFail(t, env):
 
 #
 # Stateowner replay cache (so_replay) tests. Each resends a
-# seqid-mutating operation with the same seqid and a new xid, which
-# bypasses the DRC (no OP_CACHEME operation in the COMPOUND) and
-# reaches the per-owner replay cache.
+# seqid-mutating operation with the same seqid and a new xid. The new
+# xid keeps an xid-based duplicate request cache from matching the
+# resend, so the reply has to come from the per-owner replay cache.
 #
 
 def _pack_resop(c, resop):
