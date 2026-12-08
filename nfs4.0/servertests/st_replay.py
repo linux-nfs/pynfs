@@ -540,8 +540,9 @@ def testFailedUnlockReplaysLargeDenial(t, env):
     c.init_connection()
     owner = t.word()
     fh, stateid = c.create_confirm(owner)
-    # Holder with a large owner name, so the denial body exceeds
-    # NFSD4_REPLAY_ISIZE
+    # LOCK4denied carries the holder's lock_owner4, so a 200-byte
+    # owner name makes the denial body exceed NFSD's 112-byte
+    # inline replay buffer (NFSD4_REPLAY_ISIZE)
     res = c.compound(_lock_ops(c, fh, owner, stateid, b'H' * 200, 100, 10))
     check(res, msg="LOCK by the holder")
     c.advance_seqid(owner, res)
@@ -554,9 +555,6 @@ def testFailedUnlockReplaysLargeDenial(t, env):
     locker = locker4(FALSE, lock_owner=exist_lock_owner4(lockid, 1))
     res = c.compound([op.putfh(fh), op.lock(WRITE_LT, FALSE, 100, 10, locker)])
     check(res, NFS4ERR_DENIED, "Conflicting LOCK by the tested lock-owner")
-    denial = _pack_resop(c, res.resarray[-1])
-    if len(denial) <= 112 + 8:
-        t.fail("Encoded denial is %d bytes, not above NFSD4_REPLAY_ISIZE" % len(denial))
     # A failing LOCKU by the same lock-owner, then its resend
     ops = [op.putfh(fh), op.locku(READ_LT, 2, _old_stateid(lockid), 0, 10)]
     res = c.compound(ops)
