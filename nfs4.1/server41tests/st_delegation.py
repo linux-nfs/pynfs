@@ -1012,6 +1012,15 @@ def _delegreturn(sess, fh, deleg):
         res = sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
         check(res)
 
+def _delegreturn_unchecked(sess, fh, deleg):
+    """Return the delegation on a failure path
+
+    The DELEGRETURN status is ignored, so that it does not replace the
+    failure being reported.
+    """
+    if _got_deleg(deleg):
+        sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
+
 def _want_offered(sess, want):
     """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT bit want?"""
     res = sess.compound([op.putrootfh(),
@@ -1196,13 +1205,26 @@ def _testHolderSetattr(t, env, access, deleg_type):
         t.fail_support("Wanted %s, got %s" %
                        (open_delegation_type4[deleg_type], _deleg_desc(deleg)))
 
-    res = sess1.compound([op.putfh(fh),
-                          op.setattr(nfs4lib.state00, {FATTR4_MODE: 0o600})])
-    recalled = recall.wait(2)
-    if recalled or res.status != NFS4_OK:
-        _delegreturn(sess1, fh, deleg)
-    if recalled:
+    # A server that recalls the delegation can hold the SETATTR reply
+    # until the delegation is returned. Send SETATTR without waiting
+    # for its reply, so that the delegation goes back when the recall
+    # arrives.
+    setattr_ops = [op.putfh(fh),
+                   op.setattr(nfs4lib.state00, {FATTR4_MODE: 0o600})]
+    slot = sess1.compound_async(setattr_ops)
+    returned = recall.wait(2)
+    if returned:
+        _delegreturn_unchecked(sess1, fh, deleg)
+    res = sess1.listen(slot)
+    # compound_async() does not retry NFS4ERR_DELAY as compound() does
+    if res.status == NFS4ERR_DELAY and not recall.is_set():
+        res = sess1.compound(setattr_ops)
+    if recall.is_set():
+        if not returned:
+            _delegreturn_unchecked(sess1, fh, deleg)
         fail("SETATTR by the delegation holder recalled its delegation")
+    if res.status != NFS4_OK:
+        _delegreturn_unchecked(sess1, fh, deleg)
     check(res)
     _check_deleg_stateid(sess1, deleg.stateid)
 
