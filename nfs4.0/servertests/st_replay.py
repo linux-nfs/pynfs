@@ -417,6 +417,10 @@ def testSuccessfulOpenReplayNewXid(t, env):
 def testFailedFirstOpenReplay(t, env):
     """REPLAY a failed first OPEN (NOENT) by a new owner, new xid
 
+    RFC 7530 does not require the server to keep an open-owner whose
+    first OPEN failed, so the resend may execute again instead of
+    replaying. This test checks only the status of the resend.
+
     FLAGS: replay all
     DEPEND: INIT
     CODE: RPLY21
