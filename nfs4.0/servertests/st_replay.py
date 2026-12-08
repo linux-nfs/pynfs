@@ -503,8 +503,10 @@ def testLockReplayNewXid(t, env):
     c.init_connection()
     owner = t.word()
     fh, stateid = c.create_confirm(owner)
+    first = t.word() + b'_first'
+    large = t.word() + b'_' + b'L' * 200
     # The lock-owner's first LOCK, resent
-    ops = _lock_ops(c, fh, owner, stateid, b'first', 0, 10)
+    ops = _lock_ops(c, fh, owner, stateid, first, 0, 10)
     res1 = c.compound(ops)
     check(res1, msg="LOCK by a new lock-owner")
     c.advance_seqid(owner, res1)
@@ -512,8 +514,8 @@ def testLockReplayNewXid(t, env):
     if _pack_resop(c, res1.resarray[-1]) != _pack_resop(c, res2.resarray[-1]):
         t.fail("Resend did not return the original LOCK result")
     # Denied by a small conflicting owner, then by a large one
-    for name in [b'first', b'L' * 200]:
-        if name != b'first':
+    for name in [first, large]:
+        if name != first:
             ops = _lock_ops(c, fh, owner, stateid, name, 100, 10)
             res = c.compound(ops)
             check(res, msg="LOCK by the large-named lock-owner")
@@ -521,7 +523,7 @@ def testLockReplayNewXid(t, env):
             off = 100
         else:
             off = 0
-        ops = _lock_ops(c, fh, owner, stateid, b'loser_' + name[:8], off, 10)
+        ops = _lock_ops(c, fh, owner, stateid, name + b'_loser', off, 10)
         res1 = c.compound(ops)
         check(res1, NFS4ERR_DENIED, "Conflicting LOCK")
         c.advance_seqid(owner, res1)
@@ -543,11 +545,13 @@ def testFailedUnlockReplaysLargeDenial(t, env):
     # LOCK4denied carries the holder's lock_owner4, so a 200-byte
     # owner name makes the denial body exceed NFSD's 112-byte
     # inline replay buffer (NFSD4_REPLAY_ISIZE)
-    res = c.compound(_lock_ops(c, fh, owner, stateid, b'H' * 200, 100, 10))
+    res = c.compound(_lock_ops(c, fh, owner, stateid,
+                               t.word() + b'_' + b'H' * 200, 100, 10))
     check(res, msg="LOCK by the holder")
     c.advance_seqid(owner, res)
     # The tested lock-owner: a successful first LOCK
-    res = c.compound(_lock_ops(c, fh, owner, stateid, b'tested', 0, 10))
+    res = c.compound(_lock_ops(c, fh, owner, stateid,
+                               t.word() + b'_tested', 0, 10))
     check(res, msg="LOCK by the tested lock-owner")
     c.advance_seqid(owner, res)
     lockid = res.resarray[-1].switch.switch.lock_stateid
