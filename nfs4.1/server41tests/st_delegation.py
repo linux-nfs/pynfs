@@ -1130,9 +1130,10 @@ def testClaimFHAfterRecall(t, env):
     The request is made three times: right after the conflicting open
     is closed, 65 seconds later, and 100 seconds later. A server can
     refuse a delegation on a recently recalled file for a while, and
-    it can age that refusal only when a request arrives. The last
-    request shows whether the refusal ever ends. Any reply may carry
-    a delegation or WND4_CONTENTION.
+    it can age that refusal only when a request arrives. A server is
+    never required to grant a delegation. The test passes when each
+    reply carries a delegation or WND4_CONTENTION, and it prints the
+    three outcomes to show whether the refusal ends.
 
     FLAGS: open deleg
     CODE: DELEG35
