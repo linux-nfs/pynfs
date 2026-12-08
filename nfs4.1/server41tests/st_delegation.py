@@ -1132,8 +1132,9 @@ def testClaimFHAfterRecall(t, env):
     refuse a delegation on a recently recalled file for a while, and
     it can age that refusal only when a request arrives. A server is
     never required to grant a delegation. The test passes when each
-    reply carries a delegation or WND4_CONTENTION, and it prints the
-    three outcomes to show whether the refusal ends.
+    reply carries a delegation or WND4_CONTENTION, and warns on any
+    other refusal. It prints the three outcomes to show whether the
+    refusal ends.
 
     FLAGS: open deleg
     CODE: DELEG35
@@ -1194,7 +1195,7 @@ def testClaimFHAfterRecall(t, env):
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
     if not passed:
-        fail(results)
+        t.pass_warn(results)
     print(results)
 
 def _check_deleg_stateid(sess, fh, deleg):
@@ -1401,16 +1402,22 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
 
-    if (xgrade.delegation_type != want_type and
-        (xgrade.delegation_type != OPEN_DELEGATE_NONE_EXT or
-         xgrade.ond_why != why)):
-        fail("Expected %s or %s, got %s" %
-             (open_delegation_type4[want_type], why_no_delegation4[why],
-              _deleg_desc(xgrade)))
+    if xgrade.delegation_type == want_type:
+        return
+    if xgrade.delegation_type != OPEN_DELEGATE_NONE_EXT:
+        fail("Expected %s or OPEN_DELEGATE_NONE_EXT, got %s" %
+             (open_delegation_type4[want_type], _deleg_desc(xgrade)))
+    # RFC 8881 Section 18.16.3 names the reason a server without atomic
+    # upgrade or downgrade gives, but does not require it
+    if xgrade.ond_why != why:
+        t.pass_warn("Expected %s, got %s" %
+                    (why_no_delegation4[why], _deleg_desc(xgrade)))
 
 def testReadDelegUpgrade(t, env):
     """WANT_WRITE_DELEG from the holder of a read delegation gets a
-       write delegation or WND4_NOT_SUPP_UPGRADE
+       write delegation or OPEN_DELEGATE_NONE_EXT
+
+    A refusal reason other than WND4_NOT_SUPP_UPGRADE draws a warning.
 
     FLAGS: open deleg all
     CODE: DELEG40
@@ -1423,7 +1430,9 @@ def testReadDelegUpgrade(t, env):
 
 def testWriteDelegDowngrade(t, env):
     """WANT_READ_DELEG from the holder of a write delegation gets a
-       read delegation or WND4_NOT_SUPP_DOWNGRADE
+       read delegation or OPEN_DELEGATE_NONE_EXT
+
+    A refusal reason other than WND4_NOT_SUPP_DOWNGRADE draws a warning.
 
     FLAGS: writedelegations deleg all
     CODE: DELEG41
@@ -1435,7 +1444,11 @@ def testWriteDelegDowngrade(t, env):
                      WND4_NOT_SUPP_DOWNGRADE)
 
 def testWantCancel(t, env):
-    """OPEN with WANT_CANCEL gets no delegation and WND4_CANCELLED
+    """OPEN with WANT_CANCEL gets OPEN_DELEGATE_NONE_EXT
+
+    RFC 8881 Section 18.16.3 requires OPEN_DELEGATE_NONE_EXT, and names
+    WND4_CANCELLED as the reason without requiring it. Another reason
+    draws a warning.
 
     FLAGS: open deleg all
     CODE: DELEG42
@@ -1458,4 +1471,5 @@ def testWantCancel(t, env):
         fail("Got a delegation (type %d) despite WANT_CANCEL" %
              deleg.delegation_type)
     if deleg.ond_why != WND4_CANCELLED:
-        fail("Got ond_why %d, expected WND4_CANCELLED" % deleg.ond_why)
+        t.pass_warn("Got ond_why %s, expected WND4_CANCELLED" %
+                    why_no_delegation4.get(deleg.ond_why, deleg.ond_why))
