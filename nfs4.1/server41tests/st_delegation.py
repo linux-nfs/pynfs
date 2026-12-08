@@ -1021,6 +1021,20 @@ def _delegreturn_unchecked(sess, fh, deleg):
     if _got_deleg(deleg):
         sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
 
+def _fail_deleg(sess, fh, deleg, msg):
+    """Return the delegation, then fail
+
+    A delegation left behind blocks the removal of the test file.
+    """
+    _delegreturn_unchecked(sess, fh, deleg)
+    fail(msg)
+
+def _check_deleg(sess, fh, deleg, res):
+    """check() a reply received while the delegation is held"""
+    if res.status != NFS4_OK:
+        _delegreturn_unchecked(sess, fh, deleg)
+    check(res)
+
 def _want_offered(sess, want):
     """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT bit want?"""
     res = sess.compound([op.putrootfh(),
@@ -1090,12 +1104,14 @@ def testClaimFHUpgradeReadDeleg(t, env):
         check(res)
         seqid += 1
         upgraded = res.resarray[-1].stateid
-        if upgraded.other != stateid.other:
-            fail("OPEN by the same open-owner returned a different stateid")
-        if upgraded.seqid != seqid:
-            fail("Expected open stateid seqid %i, got %i" %
-                 (seqid, upgraded.seqid))
         deleg = res.resarray[-1].delegation
+        if upgraded.other != stateid.other:
+            _fail_deleg(sess1, fh, deleg,
+                        "OPEN by the same open-owner returned a different stateid")
+        if upgraded.seqid != seqid:
+            _fail_deleg(sess1, fh, deleg,
+                        "Expected open stateid seqid %i, got %i" %
+                        (seqid, upgraded.seqid))
         if _got_deleg(deleg):
             break
     if deleg.delegation_type != OPEN_DELEGATE_READ:
@@ -1180,13 +1196,14 @@ def testClaimFHAfterRecall(t, env):
         fail(results)
     print(results)
 
-def _check_deleg_stateid(sess, stateid):
-    res = sess.compound([op.test_stateid([stateid])])
-    check(res)
+def _check_deleg_stateid(sess, fh, deleg):
+    res = sess.compound([op.test_stateid([deleg.stateid])])
+    _check_deleg(sess, fh, deleg, res)
     status = res.resarray[0].tsr_status_codes[0]
     if status != NFS4_OK:
-        fail("TEST_STATEID on the delegation stateid returned %s" %
-             nfsstat4[status])
+        _fail_deleg(sess, fh, deleg,
+                    "TEST_STATEID on the delegation stateid returned %s" %
+                    nfsstat4[status])
 
 def _testHolderSetattr(t, env, access, deleg_type):
     recall = threading.Event()
@@ -1223,10 +1240,8 @@ def _testHolderSetattr(t, env, access, deleg_type):
         if not returned:
             _delegreturn_unchecked(sess1, fh, deleg)
         fail("SETATTR by the delegation holder recalled its delegation")
-    if res.status != NFS4_OK:
-        _delegreturn_unchecked(sess1, fh, deleg)
-    check(res)
-    _check_deleg_stateid(sess1, deleg.stateid)
+    _check_deleg(sess1, fh, deleg, res)
+    _check_deleg_stateid(sess1, fh, deleg)
 
     _delegreturn(sess1, fh, deleg)
     res = close_file(sess1, fh, stateid=stateid)
@@ -1283,7 +1298,8 @@ def testClaimFHXorDeleg(t, env):
         check(res)
     deleg = res.resarray[-1].delegation
     if deleg.delegation_type != OPEN_DELEGATE_READ:
-        fail("Expected a read delegation, got %s" % _deleg_desc(deleg))
+        _fail_deleg(sess1, fh, deleg,
+                    "Expected a read delegation, got %s" % _deleg_desc(deleg))
     if not res.resarray[-1].rflags & OPEN4_RESULT_NO_OPEN_STATEID:
         _delegreturn(sess1, fh, deleg)
         fail("Got a delegation, but OPEN4_RESULT_NO_OPEN_STATEID is not set")
@@ -1292,13 +1308,15 @@ def testClaimFHXorDeleg(t, env):
     # seqid means the second open-owner's OPEN changed that stateid.
     res = _open_claim_fh(sess1, fh, name, OPEN4_SHARE_ACCESS_READ |
                          OPEN4_SHARE_ACCESS_WANT_NO_DELEG)
-    check(res)
+    _check_deleg(sess1, fh, deleg, res)
     upgraded = res.resarray[-1].stateid
     if upgraded.other != stateid.other:
-        fail("OPEN by the same open-owner returned a different stateid")
+        _fail_deleg(sess1, fh, deleg,
+                    "OPEN by the same open-owner returned a different stateid")
     if upgraded.seqid != stateid.seqid + 1:
-        fail("Expected open stateid seqid %i, got %i" %
-             (stateid.seqid + 1, upgraded.seqid))
+        _fail_deleg(sess1, fh, deleg,
+                    "Expected open stateid seqid %i, got %i" %
+                    (stateid.seqid + 1, upgraded.seqid))
 
     res = sess1.compound([op.putfh(fh), op.delegreturn(deleg.read.stateid)])
     check(res)
@@ -1328,8 +1346,8 @@ def testClaimFHDelegAfterClose(t, env):
         _delegreturn(sess1, fh, deleg)
         fail("Expected a read delegation, got %s" % _deleg_desc(deleg))
     res = close_file(sess1, fh, stateid=res.resarray[-1].stateid)
-    check(res)
-    _check_deleg_stateid(sess1, deleg.read.stateid)
+    _check_deleg(sess1, fh, deleg, res)
+    _check_deleg_stateid(sess1, fh, deleg)
 
     res = sess1.compound([op.putfh(fh), op.delegreturn(deleg.read.stateid)])
     check(res)
@@ -1346,7 +1364,7 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
                        (open_delegation_type4[held_type], _deleg_desc(deleg)))
 
     res = _open_claim_fh(sess1, fh, b"%s_2" % name, want_access)
-    check(res)
+    _check_deleg(sess1, fh, deleg, res)
     stateid2 = res.resarray[-1].stateid
     xgrade = res.resarray[-1].delegation
     if xgrade.delegation_type == want_type:
