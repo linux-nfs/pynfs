@@ -339,7 +339,11 @@ def testFailedOpenDowngradeReplay(t, env):
            op.open_downgrade(stateid, c.get_seqid(owner),
                              OPEN4_SHARE_ACCESS_WRITE, OPEN4_SHARE_DENY_NONE)]
     res = c.compound(ops)
-    check(res, NFS4ERR_INVAL, "OPEN_DOWNGRADE to a mode never opened")
+    # RFC 7530 Section 16.19.4: NFS4ERR_INVAL "should be returned"
+    if res.status != NFS4ERR_INVAL:
+        t.pass_warn("OPEN_DOWNGRADE to a mode never opened returned %s, "
+                    "not NFS4ERR_INVAL; replay not tested"
+                    % nfsstat4[res.status])
     c.advance_seqid(owner, res)
     _resend(c, ops, NFS4ERR_INVAL, "Resend of the failed OPEN_DOWNGRADE")
     res = c.close_file(owner, fh, stateid)
