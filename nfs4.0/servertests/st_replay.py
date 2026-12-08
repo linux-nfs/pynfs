@@ -461,7 +461,7 @@ def testFailedOpenReplaySymlink(t, env):
     """REPLAY a failed OPEN of a symlink (SYMLINK, a mapped status)
 
     FLAGS: replay all
-    DEPEND: MKFILE
+    DEPEND: MKFILE MKLINK
     CODE: RPLY23
     """
     c = env.c1
