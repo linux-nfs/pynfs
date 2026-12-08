@@ -1012,6 +1012,15 @@ def _delegreturn(sess, fh, deleg):
         res = sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
         check(res)
 
+def _want_offered(sess, want):
+    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT bit want?"""
+    res = sess.compound([op.putrootfh(),
+                         op.getattr(nfs4lib.list2bitmap([FATTR4_OPEN_ARGUMENTS]))])
+    check(res)
+    caps = res.resarray[-1].obj_attributes
+    return (FATTR4_OPEN_ARGUMENTS in caps and
+            bool(caps[FATTR4_OPEN_ARGUMENTS].oa_share_access_want & (1 << want)))
+
 def _deleg_desc(deleg):
     desc = "%s" % open_delegation_type4.get(deleg.delegation_type,
                                             deleg.delegation_type)
@@ -1230,13 +1239,7 @@ def testClaimFHXorDeleg(t, env):
     """
     name = env.testname(t)
     sess1 = env.c1.new_client_session(b"%s_1" % name)
-    res = sess1.compound([op.putrootfh(),
-                          op.getattr(nfs4lib.list2bitmap([FATTR4_OPEN_ARGUMENTS]))])
-    check(res)
-    caps = res.resarray[-1].obj_attributes
-    xor = 1 << OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION
-    if (FATTR4_OPEN_ARGUMENTS not in caps or
-        not caps[FATTR4_OPEN_ARGUMENTS].oa_share_access_want & xor):
+    if not _want_offered(sess1, OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION):
         t.fail_support("Server does not advertise WANT_OPEN_XOR_DELEGATION")
 
     res = create_file(sess1, name, access=OPEN4_SHARE_ACCESS_READ |
@@ -1375,6 +1378,8 @@ def testWantCancel(t, env):
     CODE: DELEG42
     """
     sess1 = env.c1.new_client_session(b"%s_1" % env.testname(t))
+    if not _want_offered(sess1, OPEN_ARGS_SHARE_ACCESS_WANT_CANCEL):
+        t.fail_support("Server does not advertise WANT_CANCEL")
     res = create_file(sess1, env.testname(t),
                       access=OPEN4_SHARE_ACCESS_READ |
                       OPEN4_SHARE_ACCESS_WANT_CANCEL)
