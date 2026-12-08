@@ -1270,7 +1270,12 @@ def testReadDelegHolderSetattr(t, env):
 
 def testClaimFHXorDeleg(t, env):
     """OPEN(CLAIM_FH) with WANT_OPEN_XOR_DELEGATION from a second
-       open-owner returns a delegation and no open stateid
+       open-owner returns a delegation
+
+    RFC 9754 Section 4 makes WANT_OPEN_XOR_DELEGATION a hint, so the
+    server may return an open stateid along with the delegation. The
+    test warns in that case. When OPEN4_RESULT_NO_OPEN_STATEID is set,
+    the open stateid has to be the all-zero stateid.
 
     FLAGS: open deleg all
     CODE: DELEG38
@@ -1301,9 +1306,15 @@ def testClaimFHXorDeleg(t, env):
     if deleg.delegation_type != OPEN_DELEGATE_READ:
         _fail_deleg(sess1, fh, deleg,
                     "Expected a read delegation, got %s" % _deleg_desc(deleg))
-    if not res.resarray[-1].rflags & OPEN4_RESULT_NO_OPEN_STATEID:
-        _delegreturn(sess1, fh, deleg)
-        fail("Got a delegation, but OPEN4_RESULT_NO_OPEN_STATEID is not set")
+    open2 = res.resarray[-1].stateid
+    both = not res.resarray[-1].rflags & OPEN4_RESULT_NO_OPEN_STATEID
+    if both:
+        res = close_file(sess1, fh, stateid=open2)
+        _check_deleg(sess1, fh, deleg, res)
+    elif open2.seqid != 0 or open2.other != nfs4lib.state00.other:
+        _fail_deleg(sess1, fh, deleg,
+                    "OPEN4_RESULT_NO_OPEN_STATEID is set, but the open "
+                    "stateid is not the all-zero stateid")
 
     # An OPEN by the first open-owner bumps its seqid once. Any other
     # seqid means the second open-owner's OPEN changed that stateid.
@@ -1323,6 +1334,8 @@ def testClaimFHXorDeleg(t, env):
     check(res)
     res = close_file(sess1, fh, stateid=upgraded)
     check(res)
+    if both:
+        t.pass_warn("Got both an open and a delegation stateid")
 
 def testClaimFHDelegAfterClose(t, env):
     """A delegation from OPEN(CLAIM_FH) by a second open-owner outlives
