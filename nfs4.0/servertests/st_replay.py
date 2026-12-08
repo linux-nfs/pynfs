@@ -418,7 +418,7 @@ def testFailedFirstOpenReplay(t, env):
     """REPLAY a failed first OPEN (NOENT) by a new owner, new xid
 
     FLAGS: replay all
-    DEPEND: MKDIR
+    DEPEND: INIT
     CODE: RPLY21
     """
     c = env.c1
