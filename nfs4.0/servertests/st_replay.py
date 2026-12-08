@@ -450,11 +450,14 @@ def testFailedOpenReplayStaleFh(t, env):
     check(res, msg="CLOSE")
     res = c.compound(c.use_obj(c.homedir) + [op.remove(owner)])
     check(res, msg="REMOVE of the opened file")
-    ops = c.use_obj(c.homedir) + [c.open(owner, t.word() + b'_missing'),
-                                  op.getfh()]
+    missing = t.word() + b'_missing'
+    ops = c.use_obj(c.homedir) + [c.open(owner, missing), op.getfh()]
     res = c.compound(ops)
     check(res, NFS4ERR_NOENT, "OPEN of a missing name")
     c.advance_seqid(owner, res)
+    # Create the name through another owner, so a re-executed OPEN
+    # would now succeed
+    c.create_confirm(t.word() + b'_owner2', path=c.homedir + [missing])
     _resend(c, ops, NFS4ERR_NOENT, "Resend of the failed OPEN")
 
 def testFailedOpenReplaySymlink(t, env):
