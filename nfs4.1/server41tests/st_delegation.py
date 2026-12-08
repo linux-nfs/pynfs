@@ -1223,12 +1223,16 @@ def _testHolderSetattr(t, env, access, deleg_type):
         t.fail_support("Wanted %s, got %s" %
                        (open_delegation_type4[deleg_type], _deleg_desc(deleg)))
 
+    # The server MUST accept the delegation stateid, but only SHOULD
+    # notice the delegation behind a special stateid (RFC 8881 Section
+    # 8.2.6), so send the delegation stateid.
+    #
     # A server that recalls the delegation can hold the SETATTR reply
     # until the delegation is returned. Send SETATTR without waiting
     # for its reply, so that the delegation goes back when the recall
     # arrives.
     setattr_ops = [op.putfh(fh),
-                   op.setattr(nfs4lib.state00, {FATTR4_MODE: 0o600})]
+                   op.setattr(deleg.stateid, {FATTR4_MODE: 0o600})]
     slot = sess1.compound_async(setattr_ops)
     returned = recall.wait(2)
     if returned:
@@ -1238,9 +1242,14 @@ def _testHolderSetattr(t, env, access, deleg_type):
     if res.status == NFS4ERR_DELAY and not recall.is_set():
         res = sess1.compound(setattr_ops)
     if recall.is_set():
+        # RFC 8881 Section 10.4.4 does not list a SETATTR by the holder
+        # among the events that require a recall, but does not forbid
+        # one either
         if not returned:
             _delegreturn_unchecked(sess1, fh, deleg)
-        fail("SETATTR by the delegation holder recalled its delegation")
+        res = close_file(sess1, fh, stateid=stateid)
+        check(res)
+        t.pass_warn("SETATTR by the delegation holder recalled its delegation")
     _check_deleg(sess1, fh, deleg, res)
     _check_deleg_stateid(sess1, fh, deleg)
 
@@ -1249,7 +1258,7 @@ def _testHolderSetattr(t, env, access, deleg_type):
     check(res)
 
 def testWriteDelegHolderSetattr(t, env):
-    """SETATTR by the holder of a write delegation must not recall it
+    """SETATTR by the holder of a write delegation should not recall it
 
     FLAGS: writedelegations deleg all
     CODE: DELEG36
@@ -1259,7 +1268,7 @@ def testWriteDelegHolderSetattr(t, env):
                        OPEN_DELEGATE_WRITE)
 
 def testReadDelegHolderSetattr(t, env):
-    """SETATTR by the holder of a read delegation must not recall it
+    """SETATTR by the holder of a read delegation should not recall it
 
     FLAGS: deleg all
     CODE: DELEG37
