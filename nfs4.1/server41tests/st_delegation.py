@@ -1251,18 +1251,26 @@ def _testHolderSetattr(t, env, access, deleg_type):
     if returned:
         _delegreturn_unchecked(sess1, fh, deleg)
     res = sess1.listen(slot)
-    # compound_async() does not retry NFS4ERR_DELAY as compound() does
     if res.status == NFS4ERR_DELAY and not recall.is_set():
-        res = sess1.compound(setattr_ops)
+        # The CB_RECALL can arrive after the NFS4ERR_DELAY reply
+        recall.wait(2)
     if recall.is_set():
         # RFC 8881 Section 10.4.4 does not list a SETATTR by the holder
         # among the events that require a recall, but does not forbid
         # one either
         if not returned:
             _delegreturn_unchecked(sess1, fh, deleg)
-        res = close_file(sess1, fh, stateid=stateid)
-        check(res)
+        if res.status == NFS4ERR_DELAY:
+            # The delegation stateid went back with the delegation
+            res = sess1.compound([op.putfh(fh),
+                                  op.setattr(stateid, {FATTR4_MODE: 0o600})])
+        res2 = close_file(sess1, fh, stateid=stateid)
+        check(res, msg="SETATTR after the recall")
+        check(res2)
         t.pass_warn("SETATTR by the delegation holder recalled its delegation")
+    # compound_async() does not retry NFS4ERR_DELAY as compound() does
+    if res.status == NFS4ERR_DELAY:
+        res = sess1.compound(setattr_ops)
     _check_deleg(sess1, fh, deleg, res)
     _check_deleg_stateid(sess1, fh, deleg)
 
