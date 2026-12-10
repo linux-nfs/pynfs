@@ -1453,6 +1453,15 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
 
     if xgrade.delegation_type == want_type:
         return
+    if xgrade.delegation_type == OPEN_DELEGATE_NONE:
+        # RFC 8881 Section 18.16.3 requires OPEN_DELEGATE_NONE_EXT only
+        # from a server that supports the WANT flags. RFC 9754 has no
+        # bit for WANT_READ_DELEG or WANT_WRITE_DELEG, so WANT_ANY_DELEG
+        # stands in for them.
+        if _want_offered(sess1, OPEN_ARGS_SHARE_ACCESS_WANT_ANY_DELEG):
+            fail("Got OPEN_DELEGATE_NONE, expected OPEN_DELEGATE_NONE_EXT")
+        t.pass_warn("Got OPEN_DELEGATE_NONE; the server does not "
+                    "advertise WANT_ANY_DELEG")
     if xgrade.delegation_type != OPEN_DELEGATE_NONE_EXT:
         fail("Expected %s or OPEN_DELEGATE_NONE_EXT, got %s" %
              (open_delegation_type4[want_type], _deleg_desc(xgrade)))
