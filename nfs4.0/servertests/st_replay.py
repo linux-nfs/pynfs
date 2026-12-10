@@ -394,6 +394,13 @@ def testFailedUnlockReplay(t, env):
 def testSuccessfulOpenReplayNewXid(t, env):
     """REPLAY a successful OPEN by a confirmed owner, new xid; GETFH follows
 
+    RFC 7530 Section 16.16.4 requires a client to follow every OPEN
+    with a GETFH in the same COMPOUND, to learn the filehandle that
+    CLOSE needs. The XDR for OPEN4res marks the current filehandle
+    after a successful OPEN as the opened file. The client cannot
+    tell a replayed reply from the original, so the GETFH after a
+    replayed OPEN must return the opened file's filehandle too.
+
     FLAGS: replay all
     DEPEND: MKFILE
     CODE: RPLY20
