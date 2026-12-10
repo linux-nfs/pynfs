@@ -440,7 +440,11 @@ def testFailedFirstOpenReplay(t, env):
     _resend(c, ops, NFS4ERR_NOENT, "Resend of the failed first OPEN")
 
 def testFailedOpenReplayStaleFh(t, env):
-    """REPLAY a failed OPEN after the owner's last opened file is removed
+    """REPLAY a failed OPEN after the owner's most recently opened file is removed
+
+    The filehandle from the owner's previous OPEN is stale when the
+    resend arrives. A server that uses that filehandle to rebuild
+    the cached reply returns NFS4ERR_STALE instead of NFS4ERR_NOENT.
 
     FLAGS: replay all
     DEPEND: MKFILE
