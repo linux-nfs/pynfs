@@ -1391,7 +1391,11 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
     _check_deleg(sess1, fh, deleg, res)
     stateid2 = res.resarray[-1].stateid
     xgrade = res.resarray[-1].delegation
-    if xgrade.delegation_type == want_type:
+    if _got_deleg(xgrade):
+        # A new delegation stateid can replace the held delegation or
+        # sit beside it, so the held one may already be gone
+        if xgrade.stateid.other != deleg.stateid.other:
+            _delegreturn_unchecked(sess1, fh, deleg)
         deleg = xgrade
 
     # Return the delegation first, so that a failure does not leave it
