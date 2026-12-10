@@ -37,8 +37,8 @@ def _create_file_with_deleg(sess, name, access):
     fh, stateid, deleg = __create_file_with_deleg(sess, name, access)
     return (fh, stateid)
 
-def _deleg_timestamps_offered(caps):
-    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS?
+def _open_args_want_offered(caps, want):
+    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT bit want?
 
     caps holds FATTR4_SUPPORTED_ATTRS and FATTR4_OPEN_ARGUMENTS.
     """
@@ -47,8 +47,15 @@ def _deleg_timestamps_offered(caps):
     open_args = caps.get(FATTR4_OPEN_ARGUMENTS)
     if open_args is None:
         return False
-    want = open_args.oa_share_access_want
-    return bool(want & (1 << OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS))
+    return bool(open_args.oa_share_access_want & (1 << want))
+
+def _deleg_timestamps_offered(caps):
+    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS?
+
+    caps holds FATTR4_SUPPORTED_ATTRS and FATTR4_OPEN_ARGUMENTS.
+    """
+    return _open_args_want_offered(caps,
+                                   OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS)
 
 def _testDeleg(t, env, openaccess, want, breakaccess, sec = None, sec2 = None):
     recall = threading.Event()
@@ -986,3 +993,542 @@ def _deleg_times_truncate_checks(t, env, sess1, fh, stateid, delegstateid):
     if not _time_applied(held[FATTR4_TIME_MODIFY], ts):
         fail(f"delegated time_modify not applied: {held[FATTR4_TIME_MODIFY]} != {ts}")
     _check_stat_same(held, after, "after DELEGRETURN")
+
+def _open_claim_fh(sess, fh, owner, access):
+    """OPEN by filehandle. No GETFH follows, so OPEN is the last result."""
+    open_op = op.open(0, access, OPEN4_SHARE_DENY_NONE, open_owner4(0, owner),
+                      openflag4(OPEN4_NOCREATE), open_claim4(CLAIM_FH))
+    return sess.compound([op.putfh(fh), open_op])
+
+def _open_claim_fh_retry(sess, fh, owner, access):
+    """Send OPEN(CLAIM_FH) again if the first reply carries no delegation
+
+    The first OPEN after CREATE_SESSION can race the server's backchannel
+    probe.
+    """
+    res = _open_claim_fh(sess, fh, owner, access)
+    check(res)
+    if not _got_deleg(res.resarray[-1].delegation):
+        res = _open_claim_fh(sess, fh, owner, access)
+        check(res)
+    return res
+
+def _delegreturn(sess, fh, deleg):
+    """Return the delegation, if OPEN granted one"""
+    if _got_deleg(deleg):
+        res = sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
+        check(res)
+
+def _delegreturn_unchecked(sess, fh, deleg):
+    """Return the delegation on a failure path
+
+    The DELEGRETURN status is ignored, so that it does not replace the
+    failure being reported.
+    """
+    if _got_deleg(deleg):
+        sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
+
+def _close_unchecked(sess, fh, opens):
+    """Close the opens on a failure path, ignoring the CLOSE status"""
+    others = []
+    for stateid in opens:
+        if stateid.other in others:
+            continue
+        others.append(stateid.other)
+        # A seqid of zero names the current open stateid (RFC 8881
+        # Section 8.2.2), so an earlier copy of the stateid works too
+        close_file(sess, fh, stateid=stateid4(0, stateid.other))
+
+def _fail_deleg(sess, fh, deleg, msg, opens=()):
+    """Return the delegation, close the opens, then fail
+
+    A delegation left behind blocks the removal of the test file. The
+    CLOSE status is ignored, like the DELEGRETURN status.
+    """
+    _delegreturn_unchecked(sess, fh, deleg)
+    _close_unchecked(sess, fh, opens)
+    fail(msg)
+
+def _check_deleg(sess, fh, deleg, res, opens=()):
+    """check() a reply received while the delegation is held"""
+    if res.status != NFS4_OK:
+        _delegreturn_unchecked(sess, fh, deleg)
+        _close_unchecked(sess, fh, opens)
+    check(res)
+
+def _want_offered(sess, want):
+    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT bit want?"""
+    res = sess.compound([op.putrootfh(),
+                         op.getattr(nfs4lib.list2bitmap([FATTR4_SUPPORTED_ATTRS,
+                                                         FATTR4_OPEN_ARGUMENTS]))])
+    check(res)
+    return _open_args_want_offered(res.resarray[-1].obj_attributes, want)
+
+def _deleg_desc(deleg):
+    desc = "%s" % open_delegation_type4.get(deleg.delegation_type,
+                                            deleg.delegation_type)
+    if deleg.delegation_type == OPEN_DELEGATE_NONE_EXT:
+        desc += ", ond_why %s" % why_no_delegation4.get(deleg.ond_why,
+                                                        deleg.ond_why)
+    return desc
+
+def _recall_event(sess):
+    """Return an Event that is set when sess receives CB_RECALL"""
+    recall = threading.Event()
+    def pre_hook(arg, env):
+        env.notify = recall.set
+    def post_hook(arg, env, res):
+        return res
+    sess.client.cb_pre_hook(OP_CB_RECALL, pre_hook)
+    sess.client.cb_post_hook(OP_CB_RECALL, post_hook)
+    return recall
+
+def testClaimFHReadDeleg(t, env):
+    """OPEN(CLAIM_FH) with WANT_READ_DELEG on a file with no open state
+
+    FLAGS: open deleg all
+    CODE: DELEG33
+    """
+    name = env.testname(t)
+    sess1 = env.c1.new_client_session(b"%s_1" % name)
+    res = create_file(sess1, name, access=OPEN4_SHARE_ACCESS_BOTH |
+                      OPEN4_SHARE_ACCESS_WANT_NO_DELEG)
+    check(res)
+    fh = res.resarray[-1].object
+    res = close_file(sess1, fh, stateid=res.resarray[-2].stateid)
+    check(res)
+
+    res = _open_claim_fh_retry(sess1, fh, name, OPEN4_SHARE_ACCESS_READ |
+                               OPEN4_SHARE_ACCESS_WANT_READ_DELEG)
+    stateid = res.resarray[-1].stateid
+    deleg = res.resarray[-1].delegation
+    if deleg.delegation_type != OPEN_DELEGATE_READ:
+        _fail_deleg(sess1, fh, deleg,
+                    "Expected a read delegation, got %s" % _deleg_desc(deleg),
+                    [stateid])
+
+    _delegreturn(sess1, fh, deleg)
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+
+def testClaimFHUpgradeReadDeleg(t, env):
+    """OPEN(CLAIM_FH) with WANT_READ_DELEG from an open-owner that
+       already has the file open
+
+    FLAGS: open deleg all
+    CODE: DELEG34
+    """
+    name = env.testname(t)
+    sess1 = env.c1.new_client_session(b"%s_1" % name)
+    res = create_file(sess1, name, access=OPEN4_SHARE_ACCESS_READ |
+                      OPEN4_SHARE_ACCESS_WANT_NO_DELEG)
+    check(res)
+    fh = res.resarray[-1].object
+    stateid = res.resarray[-2].stateid
+
+    # The second pass is the retry that _open_claim_fh_retry() makes.
+    # Each OPEN bumps the seqid, so count them here.
+    seqid = stateid.seqid
+    for attempt in range(2):
+        res = _open_claim_fh(sess1, fh, name, OPEN4_SHARE_ACCESS_READ |
+                             OPEN4_SHARE_ACCESS_WANT_READ_DELEG)
+        check(res)
+        seqid += 1
+        upgraded = res.resarray[-1].stateid
+        deleg = res.resarray[-1].delegation
+        if upgraded.other != stateid.other:
+            _fail_deleg(sess1, fh, deleg,
+                        "OPEN by the same open-owner returned a different stateid",
+                        [stateid, upgraded])
+        if upgraded.seqid != seqid:
+            _fail_deleg(sess1, fh, deleg,
+                        "Expected open stateid seqid %i, got %i" %
+                        (seqid, upgraded.seqid), [upgraded])
+        if _got_deleg(deleg):
+            break
+    if deleg.delegation_type != OPEN_DELEGATE_READ:
+        _fail_deleg(sess1, fh, deleg,
+                    "Expected a read delegation, got %s" % _deleg_desc(deleg),
+                    [upgraded])
+
+    _delegreturn(sess1, fh, deleg)
+    res = close_file(sess1, fh, stateid=upgraded)
+    check(res)
+
+def testClaimFHAfterRecall(t, env):
+    """OPEN(CLAIM_FH) with WANT_READ_DELEG after the delegation was
+       recalled and the conflicting open has been closed
+
+    The request is made three times: right after the conflicting open
+    is closed, 65 seconds later, and 100 seconds later. A server can
+    refuse a delegation on a recently recalled file for a while, and
+    it can age that refusal only when a request arrives. A server is
+    never required to grant a delegation. The test passes when each
+    reply carries a delegation or WND4_CONTENTION, and warns on any
+    other refusal. It prints the three outcomes to show whether the
+    refusal ends.
+
+    FLAGS: open deleg
+    CODE: DELEG35
+    """
+    name = env.testname(t)
+    sess1 = env.c1.new_client_session(b"%s_1" % name)
+    recall = _recall_event(sess1)
+    access = OPEN4_SHARE_ACCESS_READ | OPEN4_SHARE_ACCESS_WANT_READ_DELEG
+    fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
+
+    sess2 = env.c1.new_client_session(b"%s_2" % name)
+    # sess2 has no CB_RECALL hook, so it asks for no delegation, and
+    # returns any delegation it gets anyway before it closes
+    open_op = op.open(0, OPEN4_SHARE_ACCESS_BOTH |
+                      OPEN4_SHARE_ACCESS_WANT_NO_DELEG, OPEN4_SHARE_DENY_NONE,
+                      open_owner4(0, b"My Open Owner 2"),
+                      openflag4(OPEN4_NOCREATE), open_claim4(CLAIM_NULL, name))
+    slot = sess2.compound_async(env.home + [open_op])
+    completed = recall.wait(2)
+    env.sleep(.1)
+    _delegreturn(sess1, fh, deleg)
+    res = sess2.listen(slot)
+    if not completed:
+        if res.status == NFS4_OK:
+            _delegreturn_unchecked(sess2, fh, res.resarray[-1].delegation)
+            _close_unchecked(sess2, fh, [res.resarray[-1].stateid])
+        _close_unchecked(sess1, fh, [stateid])
+        fail("delegation break not received")
+    for i in range(5):
+        if res.status != NFS4ERR_DELAY:
+            break
+        env.sleep(1)
+        res = sess2.compound(env.home + [open_op])
+    if res.status != NFS4_OK:
+        _close_unchecked(sess1, fh, [stateid])
+    check(res)
+    _delegreturn(sess2, fh, res.resarray[-1].delegation)
+    res = close_file(sess2, fh, stateid=res.resarray[-1].stateid)
+    check(res)
+
+    passed = True
+    results = []
+    elapsed = 0
+    for delay in (0, 65, 100):
+        # Sleep in short steps so that the lease does not expire
+        while elapsed < delay:
+            env.sleep(5)
+            elapsed += 5
+            check(sess1.compound([]))
+        res = _open_claim_fh(sess1, fh, name, access)
+        if res.status != NFS4_OK:
+            _close_unchecked(sess1, fh, [stateid])
+        check(res)
+        stateid = res.resarray[-1].stateid
+        deleg = res.resarray[-1].delegation
+        _delegreturn(sess1, fh, deleg)
+        if (not _got_deleg(deleg) and
+            (deleg.delegation_type != OPEN_DELEGATE_NONE_EXT or
+             deleg.ond_why != WND4_CONTENTION)):
+            passed = False
+        results.append("after %i seconds: %s" % (delay, _deleg_desc(deleg)))
+    results = "; ".join(results)
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+    print(results)
+    if not passed:
+        t.pass_warn(results)
+
+def _check_deleg_stateid(sess, fh, deleg, opens=()):
+    res = sess.compound([op.test_stateid([deleg.stateid])])
+    _check_deleg(sess, fh, deleg, res, opens)
+    status = res.resarray[0].tsr_status_codes[0]
+    if status != NFS4_OK:
+        _fail_deleg(sess, fh, deleg,
+                    "TEST_STATEID on the delegation stateid returned %s" %
+                    nfsstat4[status], opens)
+
+def _testHolderSetattr(t, env, access, deleg_type):
+    name = env.testname(t)
+    sess1 = env.c1.new_client_session(b"%s_1" % name)
+    recall = _recall_event(sess1)
+
+    fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
+    if deleg.delegation_type != deleg_type:
+        _delegreturn(sess1, fh, deleg)
+        _close_unchecked(sess1, fh, [stateid])
+        t.fail_support("Wanted %s, got %s" %
+                       (open_delegation_type4[deleg_type], _deleg_desc(deleg)))
+
+    # The server MUST accept the delegation stateid, but only SHOULD
+    # notice the delegation behind a special stateid (RFC 8881 Section
+    # 8.2.6), so send the delegation stateid.
+    #
+    # A server that recalls the delegation can hold the SETATTR reply
+    # until the delegation is returned. Send SETATTR without waiting
+    # for its reply, so that the delegation goes back when the recall
+    # arrives.
+    setattr_ops = [op.putfh(fh),
+                   op.setattr(deleg.stateid, {FATTR4_MODE: 0o600})]
+    slot = sess1.compound_async(setattr_ops)
+    returned = recall.wait(2)
+    if returned:
+        _delegreturn_unchecked(sess1, fh, deleg)
+    res = sess1.listen(slot)
+    if res.status == NFS4ERR_DELAY and not recall.is_set():
+        # The CB_RECALL can arrive after the NFS4ERR_DELAY reply
+        recall.wait(2)
+    if recall.is_set():
+        # RFC 8881 Section 10.4.4 does not list a SETATTR by the holder
+        # among the events that require a recall, but does not forbid
+        # one either
+        if not returned:
+            _delegreturn_unchecked(sess1, fh, deleg)
+        if res.status == NFS4ERR_DELAY:
+            # The delegation stateid went back with the delegation
+            res = sess1.compound([op.putfh(fh),
+                                  op.setattr(stateid, {FATTR4_MODE: 0o600})])
+        res2 = close_file(sess1, fh, stateid=stateid)
+        check(res, msg="SETATTR after the recall")
+        check(res2)
+        t.pass_warn("SETATTR by the delegation holder recalled its delegation")
+    # compound_async() does not retry NFS4ERR_DELAY as compound() does
+    if res.status == NFS4ERR_DELAY:
+        res = sess1.compound(setattr_ops)
+    _check_deleg(sess1, fh, deleg, res, [stateid])
+    _check_deleg_stateid(sess1, fh, deleg, [stateid])
+
+    _delegreturn(sess1, fh, deleg)
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+
+def testWriteDelegHolderSetattr(t, env):
+    """SETATTR by the holder of a write delegation should not recall it
+
+    FLAGS: writedelegations deleg all
+    CODE: DELEG36
+    """
+    _testHolderSetattr(t, env, OPEN4_SHARE_ACCESS_BOTH |
+                       OPEN4_SHARE_ACCESS_WANT_WRITE_DELEG,
+                       OPEN_DELEGATE_WRITE)
+
+def testReadDelegHolderSetattr(t, env):
+    """SETATTR by the holder of a read delegation should not recall it
+
+    FLAGS: deleg all
+    CODE: DELEG37
+    """
+    _testHolderSetattr(t, env, OPEN4_SHARE_ACCESS_READ |
+                       OPEN4_SHARE_ACCESS_WANT_READ_DELEG,
+                       OPEN_DELEGATE_READ)
+
+def testClaimFHXorDeleg(t, env):
+    """OPEN(CLAIM_FH) with WANT_OPEN_XOR_DELEGATION from a second
+       open-owner returns a delegation
+
+    RFC 9754 Section 4 makes WANT_OPEN_XOR_DELEGATION a hint, so the
+    server may return an open stateid along with the delegation. The
+    test warns in that case. When OPEN4_RESULT_NO_OPEN_STATEID is set,
+    the open stateid has to be the all-zero stateid.
+
+    FLAGS: open deleg all
+    CODE: DELEG38
+    """
+    name = env.testname(t)
+    sess1 = env.c1.new_client_session(b"%s_1" % name)
+    if not _want_offered(sess1, OPEN_ARGS_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION):
+        t.fail_support("Server does not advertise WANT_OPEN_XOR_DELEGATION")
+
+    res = create_file(sess1, name, access=OPEN4_SHARE_ACCESS_READ |
+                      OPEN4_SHARE_ACCESS_WANT_NO_DELEG)
+    check(res)
+    fh = res.resarray[-1].object
+    stateid = res.resarray[-2].stateid
+
+    owner2 = b"%s_2" % name
+    access = (OPEN4_SHARE_ACCESS_READ | OPEN4_SHARE_ACCESS_WANT_READ_DELEG |
+              OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION)
+    res = _open_claim_fh(sess1, fh, owner2, access)
+    check(res)
+    if not _got_deleg(res.resarray[-1].delegation):
+        # Close first, so that the retry is not an upgrade of this open.
+        # OPEN4_RESULT_NO_OPEN_STATEID means there is no open to close.
+        if not res.resarray[-1].rflags & OPEN4_RESULT_NO_OPEN_STATEID:
+            res = close_file(sess1, fh, stateid=res.resarray[-1].stateid)
+            check(res)
+        res = _open_claim_fh(sess1, fh, owner2, access)
+        check(res)
+    deleg = res.resarray[-1].delegation
+    open2 = res.resarray[-1].stateid
+    both = not res.resarray[-1].rflags & OPEN4_RESULT_NO_OPEN_STATEID
+    if deleg.delegation_type != OPEN_DELEGATE_READ:
+        _fail_deleg(sess1, fh, deleg,
+                    "Expected a read delegation, got %s" % _deleg_desc(deleg),
+                    [stateid, open2] if both else [stateid])
+    if both:
+        res = close_file(sess1, fh, stateid=open2)
+        _check_deleg(sess1, fh, deleg, res, [stateid])
+    elif open2.seqid != 0 or open2.other != nfs4lib.state00.other:
+        _fail_deleg(sess1, fh, deleg,
+                    "OPEN4_RESULT_NO_OPEN_STATEID is set, but the open "
+                    "stateid is not the all-zero stateid", [stateid])
+
+    # An OPEN by the first open-owner bumps its seqid once. Any other
+    # seqid means the second open-owner's OPEN changed that stateid.
+    res = _open_claim_fh(sess1, fh, name, OPEN4_SHARE_ACCESS_READ |
+                         OPEN4_SHARE_ACCESS_WANT_NO_DELEG)
+    _check_deleg(sess1, fh, deleg, res, [stateid])
+    upgraded = res.resarray[-1].stateid
+    if upgraded.other != stateid.other:
+        _fail_deleg(sess1, fh, deleg,
+                    "OPEN by the same open-owner returned a different stateid",
+                    [stateid, upgraded])
+    if upgraded.seqid != stateid.seqid + 1:
+        _fail_deleg(sess1, fh, deleg,
+                    "Expected open stateid seqid %i, got %i" %
+                    (stateid.seqid + 1, upgraded.seqid), [upgraded])
+
+    _delegreturn(sess1, fh, deleg)
+    res = close_file(sess1, fh, stateid=upgraded)
+    check(res)
+    if both:
+        t.pass_warn("Got both an open and a delegation stateid")
+
+def testClaimFHDelegAfterClose(t, env):
+    """A delegation from OPEN(CLAIM_FH) by a second open-owner outlives
+       the CLOSE of that owner's open
+
+    FLAGS: open deleg all
+    CODE: DELEG39
+    """
+    name = env.testname(t)
+    sess1 = env.c1.new_client_session(b"%s_1" % name)
+    res = create_file(sess1, name, access=OPEN4_SHARE_ACCESS_READ |
+                      OPEN4_SHARE_ACCESS_WANT_NO_DELEG)
+    check(res)
+    fh = res.resarray[-1].object
+    stateid = res.resarray[-2].stateid
+
+    res = _open_claim_fh_retry(sess1, fh, b"%s_2" % name,
+                               OPEN4_SHARE_ACCESS_READ |
+                               OPEN4_SHARE_ACCESS_WANT_READ_DELEG)
+    deleg = res.resarray[-1].delegation
+    open2 = res.resarray[-1].stateid
+    if deleg.delegation_type != OPEN_DELEGATE_READ:
+        _fail_deleg(sess1, fh, deleg,
+                    "Expected a read delegation, got %s" % _deleg_desc(deleg),
+                    [stateid, open2])
+    res = close_file(sess1, fh, stateid=open2)
+    _check_deleg(sess1, fh, deleg, res, [stateid])
+    _check_deleg_stateid(sess1, fh, deleg, [stateid])
+
+    _delegreturn(sess1, fh, deleg)
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+
+def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
+    name = env.testname(t)
+    sess1 = env.c1.new_client_session(b"%s_1" % name)
+    fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
+    if deleg.delegation_type != held_type:
+        _delegreturn(sess1, fh, deleg)
+        _close_unchecked(sess1, fh, [stateid])
+        t.fail_support("Wanted %s, got %s" %
+                       (open_delegation_type4[held_type], _deleg_desc(deleg)))
+
+    res = _open_claim_fh(sess1, fh, b"%s_2" % name, want_access)
+    _check_deleg(sess1, fh, deleg, res, [stateid])
+    stateid2 = res.resarray[-1].stateid
+    xgrade = res.resarray[-1].delegation
+    if _got_deleg(xgrade):
+        # A new delegation stateid can replace the held delegation or
+        # sit beside it, so the held one may already be gone
+        if xgrade.stateid.other != deleg.stateid.other:
+            _delegreturn_unchecked(sess1, fh, deleg)
+        deleg = xgrade
+
+    # Return the delegation first, so that a failure does not leave it
+    # behind to block the removal of the test file
+    _delegreturn(sess1, fh, deleg)
+    res = close_file(sess1, fh, stateid=stateid2)
+    check(res)
+    res = close_file(sess1, fh, stateid=stateid)
+    check(res)
+
+    if xgrade.delegation_type == want_type:
+        return
+    if xgrade.delegation_type == OPEN_DELEGATE_NONE:
+        # RFC 8881 Section 18.16.3 requires OPEN_DELEGATE_NONE_EXT only
+        # from a server that supports the WANT flags. RFC 9754 has no
+        # bit for WANT_READ_DELEG or WANT_WRITE_DELEG, so WANT_ANY_DELEG
+        # stands in for them.
+        if _want_offered(sess1, OPEN_ARGS_SHARE_ACCESS_WANT_ANY_DELEG):
+            fail("Got OPEN_DELEGATE_NONE, expected OPEN_DELEGATE_NONE_EXT")
+        t.pass_warn("Got OPEN_DELEGATE_NONE; the server does not "
+                    "advertise WANT_ANY_DELEG")
+    if xgrade.delegation_type != OPEN_DELEGATE_NONE_EXT:
+        fail("Expected %s or OPEN_DELEGATE_NONE_EXT, got %s" %
+             (open_delegation_type4[want_type], _deleg_desc(xgrade)))
+    # RFC 8881 Section 18.16.3 names the reason a server without atomic
+    # upgrade or downgrade gives, but does not require it
+    if xgrade.ond_why != why:
+        t.pass_warn("Expected %s, got %s" %
+                    (why_no_delegation4[why], _deleg_desc(xgrade)))
+
+def testReadDelegUpgrade(t, env):
+    """WANT_WRITE_DELEG from the holder of a read delegation gets a
+       write delegation or OPEN_DELEGATE_NONE_EXT
+
+    A refusal reason other than WND4_NOT_SUPP_UPGRADE draws a warning.
+
+    FLAGS: open deleg all
+    CODE: DELEG40
+    """
+    _testDelegXgrade(t, env, OPEN4_SHARE_ACCESS_READ |
+                     OPEN4_SHARE_ACCESS_WANT_READ_DELEG, OPEN_DELEGATE_READ,
+                     OPEN4_SHARE_ACCESS_BOTH |
+                     OPEN4_SHARE_ACCESS_WANT_WRITE_DELEG, OPEN_DELEGATE_WRITE,
+                     WND4_NOT_SUPP_UPGRADE)
+
+def testWriteDelegDowngrade(t, env):
+    """WANT_READ_DELEG from the holder of a write delegation gets a
+       read delegation or OPEN_DELEGATE_NONE_EXT
+
+    A refusal reason other than WND4_NOT_SUPP_DOWNGRADE draws a warning.
+
+    FLAGS: writedelegations deleg all
+    CODE: DELEG41
+    """
+    _testDelegXgrade(t, env, OPEN4_SHARE_ACCESS_BOTH |
+                     OPEN4_SHARE_ACCESS_WANT_WRITE_DELEG, OPEN_DELEGATE_WRITE,
+                     OPEN4_SHARE_ACCESS_READ |
+                     OPEN4_SHARE_ACCESS_WANT_READ_DELEG, OPEN_DELEGATE_READ,
+                     WND4_NOT_SUPP_DOWNGRADE)
+
+def testWantCancel(t, env):
+    """OPEN with WANT_CANCEL gets OPEN_DELEGATE_NONE_EXT
+
+    RFC 8881 Section 18.16.3 requires OPEN_DELEGATE_NONE_EXT when the
+    server returns no delegation, and names WND4_CANCELLED as the reason
+    without requiring it. Another reason draws a warning. WANT_CANCEL
+    states what the client wants, and no text forbids a grant, so a
+    delegation draws a warning too.
+
+    FLAGS: open deleg all
+    CODE: DELEG42
+    """
+    sess1 = env.c1.new_client_session(b"%s_1" % env.testname(t))
+    if not _want_offered(sess1, OPEN_ARGS_SHARE_ACCESS_WANT_CANCEL):
+        t.fail_support("Server does not advertise WANT_CANCEL")
+    res = create_file(sess1, env.testname(t),
+                      access=OPEN4_SHARE_ACCESS_READ |
+                      OPEN4_SHARE_ACCESS_WANT_CANCEL)
+    check(res)
+    fh = res.resarray[-1].object
+    deleg = res.resarray[-2].delegation
+    _delegreturn(sess1, fh, deleg)
+    res = close_file(sess1, fh, stateid=res.resarray[-2].stateid)
+    check(res)
+    if deleg.delegation_type == OPEN_DELEGATE_NONE:
+        fail("Got OPEN_DELEGATE_NONE, expected OPEN_DELEGATE_NONE_EXT")
+    if deleg.delegation_type != OPEN_DELEGATE_NONE_EXT:
+        t.pass_warn("Got %s despite WANT_CANCEL" % _deleg_desc(deleg))
+    if deleg.ond_why != WND4_CANCELLED:
+        t.pass_warn("Got ond_why %s, expected WND4_CANCELLED" %
+                    why_no_delegation4.get(deleg.ond_why, deleg.ond_why))
