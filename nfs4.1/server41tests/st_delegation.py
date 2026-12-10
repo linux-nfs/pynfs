@@ -1214,9 +1214,9 @@ def testClaimFHAfterRecall(t, env):
     results = "; ".join(results)
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
+    print(results)
     if not passed:
         t.pass_warn(results)
-    print(results)
 
 def _check_deleg_stateid(sess, fh, deleg):
     res = sess.compound([op.test_stateid([deleg.stateid])])
