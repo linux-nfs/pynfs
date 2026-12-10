@@ -1450,9 +1450,11 @@ def testWriteDelegDowngrade(t, env):
 def testWantCancel(t, env):
     """OPEN with WANT_CANCEL gets OPEN_DELEGATE_NONE_EXT
 
-    RFC 8881 Section 18.16.3 requires OPEN_DELEGATE_NONE_EXT, and names
-    WND4_CANCELLED as the reason without requiring it. Another reason
-    draws a warning.
+    RFC 8881 Section 18.16.3 requires OPEN_DELEGATE_NONE_EXT when the
+    server returns no delegation, and names WND4_CANCELLED as the reason
+    without requiring it. Another reason draws a warning. WANT_CANCEL
+    states what the client wants, and no text forbids a grant, so a
+    delegation draws a warning too.
 
     FLAGS: open deleg all
     CODE: DELEG42
@@ -1472,8 +1474,7 @@ def testWantCancel(t, env):
     if deleg.delegation_type == OPEN_DELEGATE_NONE:
         fail("Got OPEN_DELEGATE_NONE, expected OPEN_DELEGATE_NONE_EXT")
     if deleg.delegation_type != OPEN_DELEGATE_NONE_EXT:
-        fail("Got a delegation (type %d) despite WANT_CANCEL" %
-             deleg.delegation_type)
+        t.pass_warn("Got %s despite WANT_CANCEL" % _deleg_desc(deleg))
     if deleg.ond_why != WND4_CANCELLED:
         t.pass_warn("Got ond_why %s, expected WND4_CANCELLED" %
                     why_no_delegation4.get(deleg.ond_why, deleg.ond_why))
