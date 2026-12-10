@@ -1178,7 +1178,10 @@ def testClaimFHAfterRecall(t, env):
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
 
     sess2 = env.c1.new_client_session(b"%s_2" % name)
-    open_op = op.open(0, OPEN4_SHARE_ACCESS_BOTH, OPEN4_SHARE_DENY_NONE,
+    # sess2 has no CB_RECALL hook, so it asks for no delegation, and
+    # returns any delegation it gets anyway before it closes
+    open_op = op.open(0, OPEN4_SHARE_ACCESS_BOTH |
+                      OPEN4_SHARE_ACCESS_WANT_NO_DELEG, OPEN4_SHARE_DENY_NONE,
                       open_owner4(0, b"My Open Owner 2"),
                       openflag4(OPEN4_NOCREATE), open_claim4(CLAIM_NULL, name))
     slot = sess2.compound_async(env.home + [open_op])
@@ -1188,6 +1191,7 @@ def testClaimFHAfterRecall(t, env):
     res = sess2.listen(slot)
     if not completed:
         if res.status == NFS4_OK:
+            _delegreturn_unchecked(sess2, fh, res.resarray[-1].delegation)
             _close_unchecked(sess2, fh, [res.resarray[-1].stateid])
         _close_unchecked(sess1, fh, [stateid])
         fail("delegation break not received")
@@ -1199,6 +1203,7 @@ def testClaimFHAfterRecall(t, env):
     if res.status != NFS4_OK:
         _close_unchecked(sess1, fh, [stateid])
     check(res)
+    _delegreturn(sess2, fh, res.resarray[-1].delegation)
     res = close_file(sess2, fh, stateid=res.resarray[-1].stateid)
     check(res)
 
