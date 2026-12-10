@@ -1319,9 +1319,11 @@ def testClaimFHXorDeleg(t, env):
     res = _open_claim_fh(sess1, fh, owner2, access)
     check(res)
     if not _got_deleg(res.resarray[-1].delegation):
-        # Close first, so that the retry is not an upgrade of this open
-        res = close_file(sess1, fh, stateid=res.resarray[-1].stateid)
-        check(res)
+        # Close first, so that the retry is not an upgrade of this open.
+        # OPEN4_RESULT_NO_OPEN_STATEID means there is no open to close.
+        if not res.resarray[-1].rflags & OPEN4_RESULT_NO_OPEN_STATEID:
+            res = close_file(sess1, fh, stateid=res.resarray[-1].stateid)
+            check(res)
         res = _open_claim_fh(sess1, fh, owner2, access)
         check(res)
     deleg = res.resarray[-1].delegation
