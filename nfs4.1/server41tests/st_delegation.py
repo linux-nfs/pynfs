@@ -1067,6 +1067,17 @@ def _deleg_desc(deleg):
                                                         deleg.ond_why)
     return desc
 
+def _recall_event(sess):
+    """Return an Event that is set when sess receives CB_RECALL"""
+    recall = threading.Event()
+    def pre_hook(arg, env):
+        env.notify = recall.set
+    def post_hook(arg, env, res):
+        return res
+    sess.client.cb_pre_hook(OP_CB_RECALL, pre_hook)
+    sess.client.cb_post_hook(OP_CB_RECALL, post_hook)
+    return recall
+
 def testClaimFHReadDeleg(t, env):
     """OPEN(CLAIM_FH) with WANT_READ_DELEG on a file with no open state
 
@@ -1091,8 +1102,7 @@ def testClaimFHReadDeleg(t, env):
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [stateid])
 
-    res = sess1.compound([op.putfh(fh), op.delegreturn(deleg.read.stateid)])
-    check(res)
+    _delegreturn(sess1, fh, deleg)
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
 
@@ -1136,8 +1146,7 @@ def testClaimFHUpgradeReadDeleg(t, env):
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [upgraded])
 
-    res = sess1.compound([op.putfh(fh), op.delegreturn(deleg.read.stateid)])
-    check(res)
+    _delegreturn(sess1, fh, deleg)
     res = close_file(sess1, fh, stateid=upgraded)
     check(res)
 
@@ -1157,15 +1166,9 @@ def testClaimFHAfterRecall(t, env):
     FLAGS: open deleg
     CODE: DELEG35
     """
-    recall = threading.Event()
-    def pre_hook(arg, env):
-        env.notify = recall.set
-    def post_hook(arg, env, res):
-        return res
     name = env.testname(t)
     sess1 = env.c1.new_client_session(b"%s_1" % name)
-    sess1.client.cb_pre_hook(OP_CB_RECALL, pre_hook)
-    sess1.client.cb_post_hook(OP_CB_RECALL, post_hook)
+    recall = _recall_event(sess1)
     access = OPEN4_SHARE_ACCESS_READ | OPEN4_SHARE_ACCESS_WANT_READ_DELEG
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
 
@@ -1176,8 +1179,7 @@ def testClaimFHAfterRecall(t, env):
     slot = sess2.compound_async(env.home + [open_op])
     completed = recall.wait(2)
     env.sleep(.1)
-    res = sess1.compound([op.putfh(fh), op.delegreturn(deleg.read.stateid)])
-    check(res)
+    _delegreturn(sess1, fh, deleg)
     res = sess2.listen(slot)
     if not completed:
         fail("delegation break not received")
@@ -1226,15 +1228,9 @@ def _check_deleg_stateid(sess, fh, deleg):
                     nfsstat4[status])
 
 def _testHolderSetattr(t, env, access, deleg_type):
-    recall = threading.Event()
-    def pre_hook(arg, env):
-        env.notify = recall.set
-    def post_hook(arg, env, res):
-        return res
     name = env.testname(t)
     sess1 = env.c1.new_client_session(b"%s_1" % name)
-    sess1.client.cb_pre_hook(OP_CB_RECALL, pre_hook)
-    sess1.client.cb_post_hook(OP_CB_RECALL, post_hook)
+    recall = _recall_event(sess1)
 
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
     if deleg.delegation_type != deleg_type:
@@ -1370,8 +1366,7 @@ def testClaimFHXorDeleg(t, env):
                     "Expected open stateid seqid %i, got %i" %
                     (stateid.seqid + 1, upgraded.seqid), [upgraded])
 
-    res = sess1.compound([op.putfh(fh), op.delegreturn(deleg.read.stateid)])
-    check(res)
+    _delegreturn(sess1, fh, deleg)
     res = close_file(sess1, fh, stateid=upgraded)
     check(res)
     if both:
@@ -1405,8 +1400,7 @@ def testClaimFHDelegAfterClose(t, env):
     _check_deleg(sess1, fh, deleg, res)
     _check_deleg_stateid(sess1, fh, deleg)
 
-    res = sess1.compound([op.putfh(fh), op.delegreturn(deleg.read.stateid)])
-    check(res)
+    _delegreturn(sess1, fh, deleg)
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
 
