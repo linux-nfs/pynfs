@@ -1028,13 +1028,8 @@ def _delegreturn_unchecked(sess, fh, deleg):
     if _got_deleg(deleg):
         sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
 
-def _fail_deleg(sess, fh, deleg, msg, opens=()):
-    """Return the delegation, close the opens, then fail
-
-    A delegation left behind blocks the removal of the test file. The
-    CLOSE status is ignored, like the DELEGRETURN status.
-    """
-    _delegreturn_unchecked(sess, fh, deleg)
+def _close_unchecked(sess, fh, opens):
+    """Close the opens on a failure path, ignoring the CLOSE status"""
     others = []
     for stateid in opens:
         if stateid.other in others:
@@ -1043,12 +1038,22 @@ def _fail_deleg(sess, fh, deleg, msg, opens=()):
         # A seqid of zero names the current open stateid (RFC 8881
         # Section 8.2.2), so an earlier copy of the stateid works too
         close_file(sess, fh, stateid=stateid4(0, stateid.other))
+
+def _fail_deleg(sess, fh, deleg, msg, opens=()):
+    """Return the delegation, close the opens, then fail
+
+    A delegation left behind blocks the removal of the test file. The
+    CLOSE status is ignored, like the DELEGRETURN status.
+    """
+    _delegreturn_unchecked(sess, fh, deleg)
+    _close_unchecked(sess, fh, opens)
     fail(msg)
 
-def _check_deleg(sess, fh, deleg, res):
+def _check_deleg(sess, fh, deleg, res, opens=()):
     """check() a reply received while the delegation is held"""
     if res.status != NFS4_OK:
         _delegreturn_unchecked(sess, fh, deleg)
+        _close_unchecked(sess, fh, opens)
     check(res)
 
 def _want_offered(sess, want):
@@ -1182,12 +1187,17 @@ def testClaimFHAfterRecall(t, env):
     _delegreturn(sess1, fh, deleg)
     res = sess2.listen(slot)
     if not completed:
+        if res.status == NFS4_OK:
+            _close_unchecked(sess2, fh, [res.resarray[-1].stateid])
+        _close_unchecked(sess1, fh, [stateid])
         fail("delegation break not received")
     for i in range(5):
         if res.status != NFS4ERR_DELAY:
             break
         env.sleep(1)
         res = sess2.compound(env.home + [open_op])
+    if res.status != NFS4_OK:
+        _close_unchecked(sess1, fh, [stateid])
     check(res)
     res = close_file(sess2, fh, stateid=res.resarray[-1].stateid)
     check(res)
@@ -1202,6 +1212,8 @@ def testClaimFHAfterRecall(t, env):
             elapsed += 5
             check(sess1.compound([]))
         res = _open_claim_fh(sess1, fh, name, access)
+        if res.status != NFS4_OK:
+            _close_unchecked(sess1, fh, [stateid])
         check(res)
         stateid = res.resarray[-1].stateid
         deleg = res.resarray[-1].delegation
@@ -1218,14 +1230,14 @@ def testClaimFHAfterRecall(t, env):
     if not passed:
         t.pass_warn(results)
 
-def _check_deleg_stateid(sess, fh, deleg):
+def _check_deleg_stateid(sess, fh, deleg, opens=()):
     res = sess.compound([op.test_stateid([deleg.stateid])])
-    _check_deleg(sess, fh, deleg, res)
+    _check_deleg(sess, fh, deleg, res, opens)
     status = res.resarray[0].tsr_status_codes[0]
     if status != NFS4_OK:
         _fail_deleg(sess, fh, deleg,
                     "TEST_STATEID on the delegation stateid returned %s" %
-                    nfsstat4[status])
+                    nfsstat4[status], opens)
 
 def _testHolderSetattr(t, env, access, deleg_type):
     name = env.testname(t)
@@ -1235,6 +1247,7 @@ def _testHolderSetattr(t, env, access, deleg_type):
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
     if deleg.delegation_type != deleg_type:
         _delegreturn(sess1, fh, deleg)
+        _close_unchecked(sess1, fh, [stateid])
         t.fail_support("Wanted %s, got %s" %
                        (open_delegation_type4[deleg_type], _deleg_desc(deleg)))
 
@@ -1273,8 +1286,8 @@ def _testHolderSetattr(t, env, access, deleg_type):
     # compound_async() does not retry NFS4ERR_DELAY as compound() does
     if res.status == NFS4ERR_DELAY:
         res = sess1.compound(setattr_ops)
-    _check_deleg(sess1, fh, deleg, res)
-    _check_deleg_stateid(sess1, fh, deleg)
+    _check_deleg(sess1, fh, deleg, res, [stateid])
+    _check_deleg_stateid(sess1, fh, deleg, [stateid])
 
     _delegreturn(sess1, fh, deleg)
     res = close_file(sess1, fh, stateid=stateid)
@@ -1345,7 +1358,7 @@ def testClaimFHXorDeleg(t, env):
                     [stateid, open2] if both else [stateid])
     if both:
         res = close_file(sess1, fh, stateid=open2)
-        _check_deleg(sess1, fh, deleg, res)
+        _check_deleg(sess1, fh, deleg, res, [stateid])
     elif open2.seqid != 0 or open2.other != nfs4lib.state00.other:
         _fail_deleg(sess1, fh, deleg,
                     "OPEN4_RESULT_NO_OPEN_STATEID is set, but the open "
@@ -1355,7 +1368,7 @@ def testClaimFHXorDeleg(t, env):
     # seqid means the second open-owner's OPEN changed that stateid.
     res = _open_claim_fh(sess1, fh, name, OPEN4_SHARE_ACCESS_READ |
                          OPEN4_SHARE_ACCESS_WANT_NO_DELEG)
-    _check_deleg(sess1, fh, deleg, res)
+    _check_deleg(sess1, fh, deleg, res, [stateid])
     upgraded = res.resarray[-1].stateid
     if upgraded.other != stateid.other:
         _fail_deleg(sess1, fh, deleg,
@@ -1397,8 +1410,8 @@ def testClaimFHDelegAfterClose(t, env):
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [stateid, open2])
     res = close_file(sess1, fh, stateid=open2)
-    _check_deleg(sess1, fh, deleg, res)
-    _check_deleg_stateid(sess1, fh, deleg)
+    _check_deleg(sess1, fh, deleg, res, [stateid])
+    _check_deleg_stateid(sess1, fh, deleg, [stateid])
 
     _delegreturn(sess1, fh, deleg)
     res = close_file(sess1, fh, stateid=stateid)
@@ -1410,11 +1423,12 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
     if deleg.delegation_type != held_type:
         _delegreturn(sess1, fh, deleg)
+        _close_unchecked(sess1, fh, [stateid])
         t.fail_support("Wanted %s, got %s" %
                        (open_delegation_type4[held_type], _deleg_desc(deleg)))
 
     res = _open_claim_fh(sess1, fh, b"%s_2" % name, want_access)
-    _check_deleg(sess1, fh, deleg, res)
+    _check_deleg(sess1, fh, deleg, res, [stateid])
     stateid2 = res.resarray[-1].stateid
     xgrade = res.resarray[-1].delegation
     if _got_deleg(xgrade):
