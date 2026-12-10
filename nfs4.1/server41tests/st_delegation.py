@@ -37,8 +37,8 @@ def _create_file_with_deleg(sess, name, access):
     fh, stateid, deleg = __create_file_with_deleg(sess, name, access)
     return (fh, stateid)
 
-def _deleg_timestamps_offered(caps):
-    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS?
+def _open_args_want_offered(caps, want):
+    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT bit want?
 
     caps holds FATTR4_SUPPORTED_ATTRS and FATTR4_OPEN_ARGUMENTS.
     """
@@ -47,8 +47,15 @@ def _deleg_timestamps_offered(caps):
     open_args = caps.get(FATTR4_OPEN_ARGUMENTS)
     if open_args is None:
         return False
-    want = open_args.oa_share_access_want
-    return bool(want & (1 << OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS))
+    return bool(open_args.oa_share_access_want & (1 << want))
+
+def _deleg_timestamps_offered(caps):
+    """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS?
+
+    caps holds FATTR4_SUPPORTED_ATTRS and FATTR4_OPEN_ARGUMENTS.
+    """
+    return _open_args_want_offered(caps,
+                                   OPEN_ARGS_SHARE_ACCESS_WANT_DELEG_TIMESTAMPS)
 
 def _testDeleg(t, env, openaccess, want, breakaccess, sec = None, sec2 = None):
     recall = threading.Event()
@@ -1047,11 +1054,10 @@ def _check_deleg(sess, fh, deleg, res):
 def _want_offered(sess, want):
     """Does the server advertise OPEN_ARGS_SHARE_ACCESS_WANT bit want?"""
     res = sess.compound([op.putrootfh(),
-                         op.getattr(nfs4lib.list2bitmap([FATTR4_OPEN_ARGUMENTS]))])
+                         op.getattr(nfs4lib.list2bitmap([FATTR4_SUPPORTED_ATTRS,
+                                                         FATTR4_OPEN_ARGUMENTS]))])
     check(res)
-    caps = res.resarray[-1].obj_attributes
-    return (FATTR4_OPEN_ARGUMENTS in caps and
-            bool(caps[FATTR4_OPEN_ARGUMENTS].oa_share_access_want & (1 << want)))
+    return _open_args_want_offered(res.resarray[-1].obj_attributes, want)
 
 def _deleg_desc(deleg):
     desc = "%s" % open_delegation_type4.get(deleg.delegation_type,
