@@ -1013,10 +1013,15 @@ def _open_claim_fh_retry(sess, fh, owner, access):
         check(res)
     return res
 
-def _delegreturn(sess, fh, deleg):
-    """Return the delegation, if OPEN granted one"""
+def _delegreturn(sess, fh, deleg, opens=()):
+    """Return the delegation, if OPEN granted one
+
+    A failed DELEGRETURN closes the opens before it fails the test.
+    """
     if _got_deleg(deleg):
         res = sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
+        if res.status != NFS4_OK:
+            _close_unchecked(sess, fh, opens)
         check(res)
 
 def _delegreturn_unchecked(sess, fh, deleg):
@@ -1107,7 +1112,7 @@ def testClaimFHReadDeleg(t, env):
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [stateid])
 
-    _delegreturn(sess1, fh, deleg)
+    _delegreturn(sess1, fh, deleg, [stateid])
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
 
@@ -1132,6 +1137,8 @@ def testClaimFHUpgradeReadDeleg(t, env):
     for attempt in range(2):
         res = _open_claim_fh(sess1, fh, name, OPEN4_SHARE_ACCESS_READ |
                              OPEN4_SHARE_ACCESS_WANT_READ_DELEG)
+        if res.status != NFS4_OK:
+            _close_unchecked(sess1, fh, [stateid])
         check(res)
         seqid += 1
         upgraded = res.resarray[-1].stateid
@@ -1151,7 +1158,7 @@ def testClaimFHUpgradeReadDeleg(t, env):
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [upgraded])
 
-    _delegreturn(sess1, fh, deleg)
+    _delegreturn(sess1, fh, deleg, [upgraded])
     res = close_file(sess1, fh, stateid=upgraded)
     check(res)
 
@@ -1187,7 +1194,7 @@ def testClaimFHAfterRecall(t, env):
     slot = sess2.compound_async(env.home + [open_op])
     completed = recall.wait(2)
     env.sleep(.1)
-    _delegreturn(sess1, fh, deleg)
+    _delegreturn(sess1, fh, deleg, [stateid])
     res = sess2.listen(slot)
     if not completed:
         if res.status == NFS4_OK:
@@ -1222,7 +1229,7 @@ def testClaimFHAfterRecall(t, env):
         check(res)
         stateid = res.resarray[-1].stateid
         deleg = res.resarray[-1].delegation
-        _delegreturn(sess1, fh, deleg)
+        _delegreturn(sess1, fh, deleg, [stateid])
         if (not _got_deleg(deleg) and
             (deleg.delegation_type != OPEN_DELEGATE_NONE_EXT or
              deleg.ond_why != WND4_CONTENTION)):
@@ -1310,7 +1317,7 @@ def _testHolderSetattr(t, env, access, deleg_type):
     _check_deleg(sess1, fh, deleg, res, [stateid])
     _check_deleg_stateid(sess1, fh, deleg, [stateid])
 
-    _delegreturn(sess1, fh, deleg)
+    _delegreturn(sess1, fh, deleg, [stateid])
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
 
@@ -1367,6 +1374,8 @@ def testClaimFHXorDeleg(t, env):
         # OPEN4_RESULT_NO_OPEN_STATEID means there is no open to close.
         if not res.resarray[-1].rflags & OPEN4_RESULT_NO_OPEN_STATEID:
             res = close_file(sess1, fh, stateid=res.resarray[-1].stateid)
+            if res.status != NFS4_OK:
+                _close_unchecked(sess1, fh, [stateid])
             check(res)
         res = _open_claim_fh(sess1, fh, owner2, access)
         check(res)
@@ -1400,7 +1409,7 @@ def testClaimFHXorDeleg(t, env):
                     "Expected open stateid seqid %i, got %i" %
                     (stateid.seqid + 1, upgraded.seqid), [upgraded])
 
-    _delegreturn(sess1, fh, deleg)
+    _delegreturn(sess1, fh, deleg, [upgraded])
     res = close_file(sess1, fh, stateid=upgraded)
     check(res)
     if both:
@@ -1434,7 +1443,7 @@ def testClaimFHDelegAfterClose(t, env):
     _check_deleg(sess1, fh, deleg, res, [stateid])
     _check_deleg_stateid(sess1, fh, deleg, [stateid])
 
-    _delegreturn(sess1, fh, deleg)
+    _delegreturn(sess1, fh, deleg, [stateid])
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
 
@@ -1461,8 +1470,10 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
 
     # Return the delegation first, so that a failure does not leave it
     # behind to block the removal of the test file
-    _delegreturn(sess1, fh, deleg)
+    _delegreturn(sess1, fh, deleg, [stateid, stateid2])
     res = close_file(sess1, fh, stateid=stateid2)
+    if res.status != NFS4_OK:
+        _close_unchecked(sess1, fh, [stateid])
     check(res)
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
@@ -1546,8 +1557,9 @@ def testWantCancel(t, env):
     check(res)
     fh = res.resarray[-1].object
     deleg = res.resarray[-2].delegation
-    _delegreturn(sess1, fh, deleg)
-    res = close_file(sess1, fh, stateid=res.resarray[-2].stateid)
+    stateid = res.resarray[-2].stateid
+    _delegreturn(sess1, fh, deleg, [stateid])
+    res = close_file(sess1, fh, stateid=stateid)
     check(res)
     if deleg.delegation_type == OPEN_DELEGATE_NONE:
         fail("Got OPEN_DELEGATE_NONE, expected OPEN_DELEGATE_NONE_EXT")
