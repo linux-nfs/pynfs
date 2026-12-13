@@ -1251,7 +1251,7 @@ def _testHolderSetattr(t, env, access, deleg_type):
 
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
     if deleg.delegation_type != deleg_type:
-        _delegreturn(sess1, fh, deleg)
+        _delegreturn_unchecked(sess1, fh, deleg)
         _close_unchecked(sess1, fh, [stateid])
         t.fail_support("Wanted %s, got %s" %
                        (open_delegation_type4[deleg_type], _deleg_desc(deleg)))
@@ -1427,7 +1427,7 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
     sess1 = env.c1.new_client_session(b"%s_1" % name)
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
     if deleg.delegation_type != held_type:
-        _delegreturn(sess1, fh, deleg)
+        _delegreturn_unchecked(sess1, fh, deleg)
         _close_unchecked(sess1, fh, [stateid])
         t.fail_support("Wanted %s, got %s" %
                        (open_delegation_type4[held_type], _deleg_desc(deleg)))
