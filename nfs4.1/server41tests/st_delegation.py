@@ -1069,6 +1069,17 @@ def _want_offered(sess, want):
     check(res)
     return _open_args_want_offered(res.resarray[-1].obj_attributes, want)
 
+def _deleg_kind(delegation_type):
+    """Map an attribute delegation type onto the type it extends
+
+    RFC 9754 Section 5 has the server report a read or write
+    delegation that also delegates timestamps as
+    OPEN_DELEGATE_READ_ATTRS_DELEG or OPEN_DELEGATE_WRITE_ATTRS_DELEG.
+    """
+    return {OPEN_DELEGATE_READ_ATTRS_DELEG: OPEN_DELEGATE_READ,
+            OPEN_DELEGATE_WRITE_ATTRS_DELEG: OPEN_DELEGATE_WRITE,
+            }.get(delegation_type, delegation_type)
+
 def _deleg_desc(deleg):
     desc = "%s" % open_delegation_type4.get(deleg.delegation_type,
                                             deleg.delegation_type)
@@ -1451,7 +1462,7 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
     name = env.testname(t)
     sess1 = env.c1.new_client_session(b"%s_1" % name)
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
-    if deleg.delegation_type != held_type:
+    if _deleg_kind(deleg.delegation_type) != held_type:
         _delegreturn_unchecked(sess1, fh, deleg)
         _close_unchecked(sess1, fh, [stateid])
         t.fail_support("Wanted %s, got %s" %
@@ -1478,9 +1489,9 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
     res = close_file(sess1, fh, stateid=stateid)
     check(res)
 
-    if xgrade.delegation_type == want_type:
+    if _deleg_kind(xgrade.delegation_type) == want_type:
         return
-    if xgrade.delegation_type == held_type:
+    if _deleg_kind(xgrade.delegation_type) == held_type:
         # RFC 8881 Section 18.16.3 treats a delegation type different
         # from the one held as an upgrade or downgrade, but does not
         # forbid a reply that carries the type already held
