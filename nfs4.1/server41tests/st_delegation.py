@@ -1235,8 +1235,17 @@ def testClaimFHAfterRecall(t, env):
     if res.status != NFS4_OK:
         _close_unchecked(sess1, fh, [stateid])
     check(res)
-    _delegreturn(sess2, fh, res.resarray[-1].delegation)
-    res = close_file(sess2, fh, stateid=res.resarray[-1].stateid)
+    open2 = res.resarray[-1].stateid
+    deleg2 = res.resarray[-1].delegation
+    if _got_deleg(deleg2):
+        res = sess2.compound([op.putfh(fh), op.delegreturn(deleg2.stateid)])
+        if res.status != NFS4_OK:
+            _close_unchecked(sess2, fh, [open2])
+            _close_unchecked(sess1, fh, [stateid])
+        check(res)
+    res = close_file(sess2, fh, stateid=open2)
+    if res.status != NFS4_OK:
+        _close_unchecked(sess1, fh, [stateid])
     check(res)
 
     passed = True
@@ -1247,7 +1256,10 @@ def testClaimFHAfterRecall(t, env):
         while elapsed < delay:
             env.sleep(5)
             elapsed += 5
-            check(sess1.compound([]))
+            res = sess1.compound([])
+            if res.status != NFS4_OK:
+                _close_unchecked(sess1, fh, [stateid])
+            check(res)
         res = _open_claim_fh(sess1, fh, name, access)
         if res.status != NFS4_OK:
             _close_unchecked(sess1, fh, [stateid])
