@@ -1494,7 +1494,13 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
         # A new delegation stateid can replace the held delegation or
         # sit beside it, so the held one may already be gone
         if xgrade.stateid.other != deleg.stateid.other:
-            _delegreturn_unchecked(sess1, fh, deleg)
+            res = sess1.compound([op.putfh(fh),
+                                  op.delegreturn(deleg.stateid)])
+            # NFS4ERR_BAD_STATEID means the new delegation replaced it
+            if res.status not in (NFS4_OK, NFS4ERR_BAD_STATEID):
+                _fail_deleg(sess1, fh, xgrade,
+                            "DELEGRETURN of the held delegation returned %s" %
+                            nfsstat4[res.status], [stateid, stateid2])
         deleg = xgrade
 
     # Return the delegation first, so that a failure does not leave it
