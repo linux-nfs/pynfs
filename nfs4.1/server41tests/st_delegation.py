@@ -1125,7 +1125,7 @@ def testClaimFHReadDeleg(t, env):
                                OPEN4_SHARE_ACCESS_WANT_READ_DELEG)
     stateid = res.resarray[-1].stateid
     deleg = res.resarray[-1].delegation
-    if deleg.delegation_type != OPEN_DELEGATE_READ:
+    if _deleg_kind(deleg.delegation_type) != OPEN_DELEGATE_READ:
         _fail_deleg(sess1, fh, deleg,
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [stateid])
@@ -1171,7 +1171,7 @@ def testClaimFHUpgradeReadDeleg(t, env):
                         (seqid, upgraded.seqid), [upgraded])
         if _got_deleg(deleg):
             break
-    if deleg.delegation_type != OPEN_DELEGATE_READ:
+    if _deleg_kind(deleg.delegation_type) != OPEN_DELEGATE_READ:
         _fail_deleg(sess1, fh, deleg,
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [upgraded])
@@ -1411,7 +1411,7 @@ def testClaimFHXorDeleg(t, env):
     deleg = res.resarray[-1].delegation
     open2 = res.resarray[-1].stateid
     both = not res.resarray[-1].rflags & OPEN4_RESULT_NO_OPEN_STATEID
-    if deleg.delegation_type != OPEN_DELEGATE_READ:
+    if _deleg_kind(deleg.delegation_type) != OPEN_DELEGATE_READ:
         _fail_deleg(sess1, fh, deleg,
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [stateid, open2] if both else [stateid])
@@ -1464,7 +1464,7 @@ def testClaimFHDelegAfterClose(t, env):
                                OPEN4_SHARE_ACCESS_WANT_READ_DELEG, [stateid])
     deleg = res.resarray[-1].delegation
     open2 = res.resarray[-1].stateid
-    if deleg.delegation_type != OPEN_DELEGATE_READ:
+    if _deleg_kind(deleg.delegation_type) != OPEN_DELEGATE_READ:
         _fail_deleg(sess1, fh, deleg,
                     "Expected a read delegation, got %s" % _deleg_desc(deleg),
                     [stateid, open2])
