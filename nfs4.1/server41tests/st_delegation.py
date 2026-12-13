@@ -1326,7 +1326,13 @@ def _testHolderSetattr(t, env, access, deleg_type):
     slot = sess1.compound_async(setattr_ops)
     returned = recall.wait(2)
     if returned:
-        _delegreturn_recalled(env, sess1, fh, deleg, [stateid])
+        try:
+            _delegreturn_recalled(env, sess1, fh, deleg, [stateid])
+        except Exception:
+            # Collect the SETATTR reply, so that its slot is not left
+            # busy with the request outstanding
+            sess1.listen(slot)
+            raise
     res = sess1.listen(slot)
     if res.status == NFS4ERR_DELAY and not recall.is_set():
         # The CB_RECALL can arrive after the NFS4ERR_DELAY reply
