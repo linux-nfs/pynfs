@@ -1281,7 +1281,7 @@ def _testHolderSetattr(t, env, access, deleg_type):
     recall = _recall_event(sess1)
 
     fh, stateid, deleg = __create_file_with_deleg(sess1, name, access)
-    if deleg.delegation_type != deleg_type:
+    if _deleg_kind(deleg.delegation_type) != deleg_type:
         _delegreturn_unchecked(sess1, fh, deleg)
         _close_unchecked(sess1, fh, [stateid])
         t.fail_support("Wanted %s, got %s" %
