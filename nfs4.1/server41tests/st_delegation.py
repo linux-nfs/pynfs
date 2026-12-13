@@ -1000,16 +1000,23 @@ def _open_claim_fh(sess, fh, owner, access):
                       openflag4(OPEN4_NOCREATE), open_claim4(CLAIM_FH))
     return sess.compound([op.putfh(fh), open_op])
 
-def _open_claim_fh_retry(sess, fh, owner, access):
+def _open_claim_fh_retry(sess, fh, owner, access, opens=()):
     """Send OPEN(CLAIM_FH) again if the first reply carries no delegation
 
     The first OPEN after CREATE_SESSION can race the server's backchannel
-    probe.
+    probe. When an OPEN fails, the opens and any open made by the first
+    OPEN are closed before the test fails.
     """
+    opens = list(opens)
     res = _open_claim_fh(sess, fh, owner, access)
+    if res.status != NFS4_OK:
+        _close_unchecked(sess, fh, opens)
     check(res)
     if not _got_deleg(res.resarray[-1].delegation):
+        opens.append(res.resarray[-1].stateid)
         res = _open_claim_fh(sess, fh, owner, access)
+        if res.status != NFS4_OK:
+            _close_unchecked(sess, fh, opens)
         check(res)
     return res
 
@@ -1205,14 +1212,21 @@ def testClaimFHAfterRecall(t, env):
     slot = sess2.compound_async(env.home + [open_op])
     completed = recall.wait(2)
     env.sleep(.1)
-    _delegreturn(sess1, fh, deleg, [stateid])
+    # Collect sess2's OPEN reply before failing on the DELEGRETURN
+    # status, so that sess2's open can be cleaned up too
+    dres = None
+    if _got_deleg(deleg):
+        dres = sess1.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
     res = sess2.listen(slot)
-    if not completed:
+    returned = dres is None or dres.status == NFS4_OK
+    if not completed or not returned:
         if res.status == NFS4_OK:
             _delegreturn_unchecked(sess2, fh, res.resarray[-1].delegation)
             _close_unchecked(sess2, fh, [res.resarray[-1].stateid])
         _close_unchecked(sess1, fh, [stateid])
-        fail("delegation break not received")
+        if not completed:
+            fail("delegation break not received")
+        check(dres, msg="DELEGRETURN after the recall")
     for i in range(5):
         if res.status != NFS4ERR_DELAY:
             break
@@ -1379,6 +1393,8 @@ def testClaimFHXorDeleg(t, env):
     access = (OPEN4_SHARE_ACCESS_READ | OPEN4_SHARE_ACCESS_WANT_READ_DELEG |
               OPEN4_SHARE_ACCESS_WANT_OPEN_XOR_DELEGATION)
     res = _open_claim_fh(sess1, fh, owner2, access)
+    if res.status != NFS4_OK:
+        _close_unchecked(sess1, fh, [stateid])
     check(res)
     if not _got_deleg(res.resarray[-1].delegation):
         # Close first, so that the retry is not an upgrade of this open.
@@ -1389,6 +1405,8 @@ def testClaimFHXorDeleg(t, env):
                 _close_unchecked(sess1, fh, [stateid])
             check(res)
         res = _open_claim_fh(sess1, fh, owner2, access)
+        if res.status != NFS4_OK:
+            _close_unchecked(sess1, fh, [stateid])
         check(res)
     deleg = res.resarray[-1].delegation
     open2 = res.resarray[-1].stateid
@@ -1443,7 +1461,7 @@ def testClaimFHDelegAfterClose(t, env):
 
     res = _open_claim_fh_retry(sess1, fh, b"%s_2" % name,
                                OPEN4_SHARE_ACCESS_READ |
-                               OPEN4_SHARE_ACCESS_WANT_READ_DELEG)
+                               OPEN4_SHARE_ACCESS_WANT_READ_DELEG, [stateid])
     deleg = res.resarray[-1].delegation
     open2 = res.resarray[-1].stateid
     if deleg.delegation_type != OPEN_DELEGATE_READ:
