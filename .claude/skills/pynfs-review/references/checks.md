@@ -106,15 +106,25 @@ For each `NFS4ERR_*` expected:
   order them, the test accepts both or states a pin. 8881 sec 18.49.3
   says outright that with multiple conditions "the server MAY return
   any of the mandated error codes".
+- A sentence that pairs a condition with a result reason but carries
+  no BCP 14 key word (MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT)
+  describes the expected reason without requiring it. The 8881 sec
+  18.16.3 sentences "ond_why will be set to WND4_NOT_SUPP_UPGRADE or
+  WND4_NOT_SUPP_DOWNGRADE" and "will be one of" are examples. Item
+  1's rule that a declarative sentence states a requirement does not
+  extend to result reasons. A test may report a different reason with
+  `t.pass_warn`, but does not fail on it.
 
 Finding (fail): expected error not valid for the op, a list member the
 op cannot return, or a precedence that one of the four places named
 above (this op's DESCRIPTION, the error's definition, 16.2.3, 8.2.4)
 states as a requirement under item 1's rule (a MUST, or a declarative
 sentence such as "X is returned", "the server will return X", "X is
-to be returned") and that the test contradicts. An ordering sentence
-found elsewhere, or using SHOULD, MAY, or hedged wording, or the mere
-order in which errors are listed, does not decide precedence.
+to be returned") and that the test contradicts, or a test that fails
+rather than warns on a result reason no BCP 14 key word requires. An
+ordering sentence found elsewhere, or using SHOULD, MAY, or hedged
+wording, or the mere order in which errors are listed, does not
+decide precedence.
 Finding (warn): two errors or
 reasons both plausible and the test accepts only one, with no such
 sentence choosing.
