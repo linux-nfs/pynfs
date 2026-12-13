@@ -1244,6 +1244,19 @@ def _check_deleg_stateid(sess, fh, deleg, opens=()):
                     "TEST_STATEID on the delegation stateid returned %s" %
                     nfsstat4[status], opens)
 
+def _delegreturn_recalled(env, sess, fh, deleg, opens):
+    """Return a recalled delegation, closing the opens if that fails
+
+    The recall Event is set when the CB_RECALL reply is queued, so the
+    DELEGRETURN can reach the server before that reply does. Wait
+    briefly first, as _testDeleg does.
+    """
+    env.sleep(.1)
+    res = sess.compound([op.putfh(fh), op.delegreturn(deleg.stateid)])
+    if res.status != NFS4_OK:
+        _close_unchecked(sess, fh, opens)
+    check(res, msg="DELEGRETURN after the recall")
+
 def _testHolderSetattr(t, env, access, deleg_type):
     name = env.testname(t)
     sess1 = env.c1.new_client_session(b"%s_1" % name)
@@ -1269,7 +1282,7 @@ def _testHolderSetattr(t, env, access, deleg_type):
     slot = sess1.compound_async(setattr_ops)
     returned = recall.wait(2)
     if returned:
-        _delegreturn_unchecked(sess1, fh, deleg)
+        _delegreturn_recalled(env, sess1, fh, deleg, [stateid])
     res = sess1.listen(slot)
     if res.status == NFS4ERR_DELAY and not recall.is_set():
         # The CB_RECALL can arrive after the NFS4ERR_DELAY reply
@@ -1279,7 +1292,7 @@ def _testHolderSetattr(t, env, access, deleg_type):
         # among the events that require a recall, but does not forbid
         # one either
         if not returned:
-            _delegreturn_unchecked(sess1, fh, deleg)
+            _delegreturn_recalled(env, sess1, fh, deleg, [stateid])
         # The delegation stateid went back with the delegation. A server
         # that held the SETATTR until the DELEGRETURN can then reject
         # that stateid instead of replying NFS4ERR_DELAY.
