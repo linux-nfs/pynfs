@@ -1453,6 +1453,12 @@ def _testDelegXgrade(t, env, access, held_type, want_access, want_type, why):
 
     if xgrade.delegation_type == want_type:
         return
+    if xgrade.delegation_type == held_type:
+        # RFC 8881 Section 18.16.3 treats a delegation type different
+        # from the one held as an upgrade or downgrade, but does not
+        # forbid a reply that carries the type already held
+        t.pass_warn("Expected %s, got %s, which the client already holds" %
+                    (open_delegation_type4[want_type], _deleg_desc(xgrade)))
     if xgrade.delegation_type == OPEN_DELEGATE_NONE:
         # RFC 8881 Section 18.16.3 requires OPEN_DELEGATE_NONE_EXT only
         # from a server that supports the WANT flags. RFC 9754 has no
@@ -1475,7 +1481,8 @@ def testReadDelegUpgrade(t, env):
     """WANT_WRITE_DELEG from the holder of a read delegation gets a
        write delegation or OPEN_DELEGATE_NONE_EXT
 
-    A refusal reason other than WND4_NOT_SUPP_UPGRADE draws a warning.
+    A read delegation in the reply, or a refusal reason other than
+    WND4_NOT_SUPP_UPGRADE, draws a warning.
 
     FLAGS: open deleg all
     CODE: DELEG40
@@ -1490,7 +1497,8 @@ def testWriteDelegDowngrade(t, env):
     """WANT_READ_DELEG from the holder of a write delegation gets a
        read delegation or OPEN_DELEGATE_NONE_EXT
 
-    A refusal reason other than WND4_NOT_SUPP_DOWNGRADE draws a warning.
+    A write delegation in the reply, or a refusal reason other than
+    WND4_NOT_SUPP_DOWNGRADE, draws a warning.
 
     FLAGS: writedelegations deleg all
     CODE: DELEG41
