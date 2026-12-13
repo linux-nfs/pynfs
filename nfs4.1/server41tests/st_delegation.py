@@ -1184,8 +1184,8 @@ def testClaimFHAfterRecall(t, env):
     """OPEN(CLAIM_FH) with WANT_READ_DELEG after the delegation was
        recalled and the conflicting open has been closed
 
-    The request is made three times: right after the conflicting open
-    is closed, 65 seconds later, and 100 seconds later. A server can
+    The request is made three times, at 0, 65, and 100 seconds after
+    the conflicting open is closed. A server can
     refuse a delegation on a recently recalled file for a while, and
     it can age that refusal only when a request arrives. A server is
     never required to grant a delegation. The test passes when each
