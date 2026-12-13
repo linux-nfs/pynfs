@@ -1280,8 +1280,11 @@ def _testHolderSetattr(t, env, access, deleg_type):
         # one either
         if not returned:
             _delegreturn_unchecked(sess1, fh, deleg)
-        if res.status == NFS4ERR_DELAY:
-            # The delegation stateid went back with the delegation
+        # The delegation stateid went back with the delegation. A server
+        # that held the SETATTR until the DELEGRETURN can then reject
+        # that stateid instead of replying NFS4ERR_DELAY.
+        if res.status in (NFS4ERR_DELAY, NFS4ERR_BAD_STATEID,
+                          NFS4ERR_OLD_STATEID, NFS4ERR_DELEG_REVOKED):
             res = sess1.compound([op.putfh(fh),
                                   op.setattr(stateid, {FATTR4_MODE: 0o600})])
         res2 = close_file(sess1, fh, stateid=stateid)
