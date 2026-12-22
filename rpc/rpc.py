@@ -5,8 +5,8 @@ import socket, select
 import struct
 import threading
 import logging
-from collections import deque as Deque
-from errno import EINPROGRESS, EWOULDBLOCK, EADDRINUSE
+from collections import Counter, deque as Deque
+from errno import EINPROGRESS, EWOULDBLOCK, EADDRINUSE, EADDRNOTAVAIL
 
 from . import rpc_pack
 from .rpc_const import *
@@ -32,6 +32,9 @@ class RPCError(Exception):
     pass
 
 class RPCTimeout(RPCError):
+    pass
+
+class RPCConnectionClosed(RPCError):
     pass
 
 class RPCAcceptError(RPCError):
@@ -141,6 +144,7 @@ class DeferredData(object):
     """
     def __init__(self, msg=None):
         self._filled = threading.Event()
+        self._lock = threading.Lock()
         self.data = None
         self._exception = None
         self.msg = msg # Data that thread calling fill might need
@@ -148,7 +152,7 @@ class DeferredData(object):
     def wait(self, timeout=300):
         """Wait for data to be filled in"""
         self._filled.wait(timeout)
-        if not self._filled.isSet():
+        if not self._filled.is_set():
             raise RPCTimeout
         if self._exception is not None:
             raise self._exception
@@ -157,10 +161,14 @@ class DeferredData(object):
         """Fill with data, and flag that this has been done.
 
         Caller should no longer reference the object afterwards.
+        Only the first fill takes effect.
         """
-        self._exception = exception
-        self.data = data
-        self._filled.set()
+        with self._lock:
+            if self._filled.is_set():
+                return
+            self._exception = exception
+            self.data = data
+            self._filled.set()
 
 class Alarm(object):
     """A method of notifying select loop that there is data waiting"""
@@ -351,6 +359,7 @@ class RpcPipe(Pipe):
     def __init__(self, *args, **kwargs):
         Pipe.__init__(self, *args, **kwargs)
         self._pending = {} # {xid:defer}
+        self._replies = Counter() # {xid:replies read but not yet processed}
         self._lock = threading.Lock() # Protects fields below
         self._xid = random.randint(0, 0x7fffffff)
         self.set_active()
@@ -370,6 +379,43 @@ class RpcPipe(Pipe):
     def is_active(self):
         return self._active
 
+    def _fail_call(self, defer):
+        # Each waiter raises its own instance, with its own traceback
+        defer.fill(exception=RPCConnectionClosed("connection closed"))
+
+    def fail_pending(self):
+        """Mark pipe closed and fail every call that has no reply to process.
+
+        release_reply() settles the calls whose replies are still being
+        processed.
+        """
+        with self._lock:
+            self._active = False
+            # listen() deletes entries without the lock, so iterate a copy
+            pending = [defer for xid, defer in list(self._pending.items())
+                       if not self._replies[xid]]
+        for defer in pending:
+            self._fail_call(defer)
+
+    def claim_reply(self, xid):
+        """Keep fail_pending() away from a call whose reply has been read."""
+        with self._lock:
+            self._replies[xid] += 1
+
+    def release_reply(self, xid):
+        """Drop a claim once the reply has been processed.
+
+        On a closed pipe, a call that no reply filled fails here.
+        """
+        with self._lock:
+            self._replies[xid] -= 1
+            if self._replies[xid]:
+                return
+            del self._replies[xid]
+            defer = None if self._active else self._pending.get(xid)
+        if defer is not None:
+            self._fail_call(defer)
+
     def listen(self, xid, timeout=None):
         """Wait for a reply to a CALL."""
         self._pending[xid].wait(timeout)
@@ -384,8 +430,8 @@ class RpcPipe(Pipe):
         header = p.get_buffer()
         self.push_record(header + data)
 
-    def send_reply(self, xid, body, proc_response=""):
-        log_t.debug("send_reply\nbody = %r\ndata=%r" % (body, proc_response))
+    def send_reply(self, xid, body, proc_response=b''):
+        log_t.debug("send_reply\nbody = %r\ndata=%r", body, proc_response)
         msg = rpc_msg(xid, rpc_msg_body(REPLY, rbody=body))
         self.rpc_send(msg, proc_response)
 
@@ -400,7 +446,10 @@ class RpcPipe(Pipe):
         msg = rpc_msg(xid, rpc_msg_body(CALL, body))
         data = sec.secure_data(cred, data)
         # Store info needed be receiving thread to match and verify reply
-        self._pending[xid] = DeferredData((cred, sec))
+        with self._lock:
+            if not self._active:
+                raise RPCConnectionClosed("connection closed")
+            self._pending[xid] = DeferredData((cred, sec))
         self.rpc_send(msg, data)
         return xid
 
@@ -409,15 +458,15 @@ class RpcPipe(Pipe):
         try:
             # This should match a CALL made with self.send_call
             deferred = self._pending[msg.xid]
-        except IndexError:
-            log_t.warn("Reply with unexpected xid=%i" % msg.xid)
+        except KeyError:
+            log_t.warning("Reply with unexpected xid=%i", msg.xid)
             raise
         exc = None # Exception that will be raised in calling thread
         cred, sec = deferred.msg # This was set in self.send_call()
         try:
             sec.check_reply_verf(msg, cred, msg_data)
         except Exception:
-            log_t.warn("Reply did not pass verifier checks", exc_info=True)
+            log_t.warning("Reply did not pass verifier checks", exc_info=True)
             raise
         if msg.stat == MSG_DENIED:
             exc = RPCDeniedError(msg.rreply)
@@ -430,7 +479,7 @@ class RpcPipe(Pipe):
                 # Unsure what to do here.
                 # FRED - what is the point of verifier, if this can occur?
                 exc = RPCError("Failed to unsecure data in reply")
-        log_t.debug("Filling deferral %i" % msg.xid)
+        log_t.debug("Filling deferral %i", msg.xid)
         reply = (msg, msg_data) # The return value of self.listen()
         deferred.fill(reply, exc)
 
@@ -477,6 +526,9 @@ class ConnectionHandler(object):
 
     def _buzz_write_ready(self, pipe):
         """Pipe has data ready to be sent out"""
+        if not pipe.is_active():
+            # Closed by _event_close(); its fileno() is now -1
+            return
         pipe.pop_record(self.wsize)
         self.writelist.add(pipe.fileno())
 
@@ -504,19 +556,24 @@ class ConnectionHandler(object):
                   }
         while not self._stopped:
             log_p.debug("Calling select")
-            log_p.log(5, "Sleeping for: %s, %s, %s" %
-                 (self.readlist, self.writelist, self.errlist))
+            log_p.log(5, "Sleeping for: %s, %s, %s",
+                      self.readlist, self.writelist, self.errlist)
             r,w,e = select.select(self.readlist, self.writelist, self.errlist)
-            log_p.log(5, "Woke with: %s, %s, %s" % (r, w, e))
+            log_p.log(5, "Woke with: %s, %s, %s", r, w, e)
             for fd in e:
-                log_p.warn(1, "polling error from %i" % fd)
+                log_p.warning("polling error from %i", fd)
                 # STUB - now what?
             for fd in w:
+                if fd not in self.sockets:
+                    continue
                 try:
                     self._event_write(fd)
                 except socket.error as e:
                     self._event_close(fd)
             for fd in r:
+                if fd not in self.sockets:
+                    # Closed earlier in this pass
+                    continue
                 if fd in self.listeners:
                     try:
                         self._event_connect_incoming(fd)
@@ -529,7 +586,7 @@ class ConnectionHandler(object):
                         try:
                             switch[c](data)
                         except socket.error as e:
-                            self._event_close(fd)
+                            log_p.error("alarm command %i failed: %s" % (c, e))
                 else:
                     try:
                         data = self.sockets[fd].recv_records(self.rsize)
@@ -578,15 +635,16 @@ class ConnectionHandler(object):
         self.writelist -= temp
         self.readlist -= temp
         self.errlist -= temp
-        self.sockets[fd].clear_active()
-        self.sockets[fd].close()
+        pipe = self.sockets[fd]
+        pipe.fail_pending()
+        pipe.close()
         del self.sockets[fd]
 
     def _event_write(self, fd):
         """Data is waiting to be written."""
         if self.sockets[fd].flush_pipe():
             self.writelist.remove(fd)
-            log_p.log(5, "Finished writing to %i" % fd)
+            log_p.log(5, "Finished writing to %i", fd)
 
     def _event_read(self, records, fd):
         """Data is waiting to be read.
@@ -595,18 +653,30 @@ class ConnectionHandler(object):
         """
         s = self.sockets[fd]
         for r in records:
-            log_p.log(5, "Received record from %i" % fd)
-            log_p.log(2, repr(r))
-            t = threading.Thread(target=self._event_rpc_record, args=(r, s))
-            t.setDaemon(True)
+            log_p.log(5, "Received record from %i", fd)
+            log_p.log(2, "%r", r)
+            target, args = self._event_rpc_record, (r, s)
+            # Claim before the polling thread can see EOF on this pipe
+            if len(r) >= 8:
+                xid, mtype = struct.unpack_from('>LL', r)
+                if mtype == REPLY:
+                    s.claim_reply(xid)
+                    target, args = self._event_claimed_reply, (r, s, xid)
+            t = threading.Thread(target=target, args=args, daemon=True)
             t.start()
+
+    def _event_claimed_reply(self, record, pipe, xid):
+        try:
+            self._event_rpc_record(record, pipe)
+        finally:
+            pipe.release_reply(xid)
 
     def _event_rpc_record(self, record, pipe):
         """Deal with an incoming RPC record.
 
         This is run in its own thread.
         """
-        log_t.log(5, "_event_rpc_record thread receives %r" % record)
+        log_t.log(5, "_event_rpc_record thread receives %r", record)
         # log_t.info("_event_rpc_record thread receives %r" % record)
         try:
             p = FancyRPCUnpacker(record)
@@ -615,19 +685,20 @@ class ConnectionHandler(object):
             # Remember length of the header
             msg.length = p.get_position()
         except (rpc_pack.XDRError, EOFError) as e:
-            log_t.warn("XDRError: %s, dropping packet" % e)
+            log_t.warning("XDRError: %s, dropping packet", e)
             log_t.debug("unpacking raised the following error", exc_info=True)
             self._notify_drop()
             return # Drop incorrectly encoded packets
-        log_t.debug("MSG = %s" % str(msg))
-        log_t.debug("data = %r" % msg_data)
+        # not formatted here: a reply can be megabytes of data
+        log_t.debug("MSG = %s", msg)
+        log_t.debug("data = %r", msg_data)
         if msg.mtype == REPLY:
             self._event_rpc_reply(msg, msg_data, pipe)
         elif msg.mtype == CALL:
             self._event_rpc_call(msg, msg_data, pipe)
         else:
             # Shouldn't get here, but doesn't hurt
-            log_t.error("Received rpc_record with msg.type=%i" % msg.type)
+            log_t.error("Received rpc_record with msg.mtype=%i", msg.mtype)
             self._notify_drop()
 
     def _event_rpc_reply(self, msg, msg_data, pipe):
@@ -667,23 +738,23 @@ class ConnectionHandler(object):
             except rpclib.RPCFlowContol:
                 raise
             except Exception:
-                log_t.warn("Problem with incoming call, returning AUTH_FAILED",
-                           exc_info=True)
+                log_t.warning("Problem with incoming call, returning AUTH_FAILED",
+                              exc_info=True)
                 raise rpclib.RPCDeniedReply(AUTH_ERROR, AUTH_FAILED)
             # Call has been ACCEPTED, now check for reasons not to succeed
             sec = call_info.credinfo.sec
             msg_data = sec.unsecure_data(msg.body.cred, msg_data)
             if not self._check_program(msg.prog):
-                log_t.warn("PROG_UNAVAIL, do not support prog=%i" % msg.prog)
+                log_t.warning("PROG_UNAVAIL, do not support prog=%i", msg.prog)
                 raise rpclib.RPCUnsuccessfulReply(PROG_UNAVAIL)
             low, hi = self._version_range(msg.prog)
             if not self._check_version(low, hi, msg.vers):
-                log_t.warn("PROG_MISMATCH, do not support vers=%i" % msg.vers)
+                log_t.warning("PROG_MISMATCH, do not support vers=%i", msg.vers)
                 raise rpclib.RPCUnsuccessfulReply(PROG_MISMATCH, (low, hi))
             method = self._find_method(msg)
             if method is None:
-                log_t.warn("PROC_UNAVAIL for vers=%i, proc=%i" %
-                           (msg.vers, msg.proc))
+                log_t.warning("PROC_UNAVAIL for vers=%i, proc=%i",
+                              msg.vers, msg.proc)
                 raise rpclib.RPCUnsuccessfulReply(PROC_UNAVAIL)
             # Everything looks good at this layer, time to do the call
             tuple = method(msg_data, call_info)
@@ -699,7 +770,7 @@ class ConnectionHandler(object):
             if not isinstance(result, bytes):
                 raise TypeError("Expected bytes, got %s" % type(result))
             # status, result = method(msg_data, call_info)
-            log_t.debug("Called method, got %r, %r" % (status, result))
+            log_t.debug("Called method, got %r, %r", status, result)
         except rpclib.RPCDrop:
             # Silently drop the request
             self._notify_drop()
@@ -707,7 +778,7 @@ class ConnectionHandler(object):
         except rpclib.RPCFlowContol as e:
             body, data = e.body()
         except Exception:
-            log_t.warn("Unexpected exception", exc_info=True)
+            log_t.warning("Unexpected exception", exc_info=True)
             body, data = rpclib.RPCUnsuccessfulReply(SYSTEM_ERR).body()
         else:
             try:
@@ -723,7 +794,7 @@ class ConnectionHandler(object):
 
     def _notify_drop(self):
         """Debugging hook called when a request is dropped."""
-        log_t.warn("Dropped request")
+        log_t.warning("Dropped request")
 
     def _find_method(self, msg):
         """Returns function that should handle an incoming call.
@@ -751,7 +822,7 @@ class ConnectionHandler(object):
     def _check_rpcvers(self, msg):
         """Returns True if rpcvers is ok, otherwise sends out MSG_DENIED"""
         if msg.rpcvers not in self.rpcversions:
-            log_t.warn("RPC_MISMATCH, do not support vers=%i" % msg.rpcvers)
+            log_t.warning("RPC_MISMATCH, do not support vers=%i", msg.rpcvers)
             raise rpclib.RPCDeniedReply(RPC_MISMATCH,
                                         (min(self.rpcversions),
                                          max(self.rpcversions)))
@@ -766,10 +837,10 @@ class ConnectionHandler(object):
         try:
             sec = self.sec_flavors[msg.cred.flavor]
         except KeyError:
-            log_t.warn("AUTH_ERROR: Unsupported flavor %i" % msg.cred.flavor)
+            log_t.warning("AUTH_ERROR: Unsupported flavor %i", msg.cred.flavor)
             if msg.proc == 0 and msg.cred.flavor == AUTH_NONE:
                 # RFC 1831 section 11.1 says "by convention" should allow this
-                log_t.warn("Allowing NULL proc through anyway")
+                log_t.warning("Allowing NULL proc through anyway")
                 sec = security.klass(AUTH_NONE)()
             else:
                 raise rpclib.RPCDeniedReply(AUTH_ERROR, AUTH_FAILED)
@@ -812,21 +883,31 @@ class ConnectionHandler(object):
         """
         log_t.info("Called connect(%r)" % (address,))
         host, port = address
+        s = None
         err = None
         for res in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
             af, socktype, proto, cannonname, sa = res
-            sock = None
-            try:
-                s = socket.socket(af, socktype, proto)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                if secure:
-                    self.bindsocket(s)
-                s.connect(sa)
-                err = None
+            lport = 1
+            while s is None:
+                try:
+                    s = socket.socket(af, socktype, proto)
+                    if secure:
+                        lport = self.bindsocket(s, lport)
+                    s.connect(sa)
+                except OSError as e:
+                    err = e
+                    if s is not None:
+                        s.close()
+                        s = None
+                    # A local port in TIME_WAIT with this peer can still bind
+                    if secure and e.errno == EADDRNOTAVAIL and lport < 1023:
+                        lport += 1
+                        continue
+                    break
+            if s is not None:
                 break
-            except:
-                if s is not None:
-                    s.close()
+        if s is None:
+            raise err or OSError("no addresses for %r" % (host,))
 
         s.setblocking(0)
         pipe = RpcPipe(s, self._alarm)
@@ -838,13 +919,13 @@ class ConnectionHandler(object):
         return pipe
 
     def bindsocket(self, s, port=1):
-        """Scan up through ports, looking for one we can bind to"""
+        """Scan up through ports, returning the first one we can bind to"""
         # This is necessary when we need to use a 'secure' port
         using = port
         while 1:
             try:
                 s.bind(('', using))
-                return
+                return using
             except OSError as why:
                 if why.errno == EADDRINUSE:
                     using += 1
@@ -934,8 +1015,8 @@ class Client(ConnectionHandler):
         self.secureport = secureport
 
         # Start polling
-        t = threading.Thread(target=self.start, name="PollingThread")
-        t.setDaemon(True)
+        t = threading.Thread(target=self.start, name="PollingThread",
+                             daemon=True)
         t.start()
 
     def send_call(self, pipe, procedure, data=b'', credinfo=None,

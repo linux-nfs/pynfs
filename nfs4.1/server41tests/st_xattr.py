@@ -1,7 +1,7 @@
 from .st_create_session import create_session
 from xdrdef.nfs4_const import *
 
-from .environment import check, fail, create_file, open_file, close_file
+from .environment import check, fail, use_obj, create_file, open_file, close_file
 from .environment import open_create_file_op, do_getattrdict
 from xdrdef.nfs4_type import open_owner4, openflag4, createhow4, open_claim4
 from xdrdef.nfs4_type import creatverfattr, fattr4, stateid4, locker4, lock_owner4
@@ -12,6 +12,25 @@ import threading
 
 current_stateid = stateid4(1, b'\0' * 12)
 
+def _probeXattrSupport(t, sess):
+    res = sess.compound(use_obj(sess.c.homedir) +
+                        [op.getattr(1 << FATTR4_SUPPORTED_ATTRS | 1 << FATTR4_XATTR_SUPPORT)])
+    check(res)
+
+    if FATTR4_SUPPORTED_ATTRS not in res.resarray[-1].obj_attributes:
+        fail("Requested bitmap of supported attributes not provided")
+
+    bitmask = res.resarray[-1].obj_attributes[FATTR4_SUPPORTED_ATTRS]
+    if bitmask & (1 << FATTR4_XATTR_SUPPORT) == 0:
+        t.fail_support("xattr_support is not included in the set of supported attributes")
+
+    attrs = res.resarray[-1].obj_attributes
+    if FATTR4_XATTR_SUPPORT not in attrs:
+        fail("Server didn't return the xattr_support attribute")
+
+    if not attrs[FATTR4_XATTR_SUPPORT]:
+        t.fail_support("xattr_support is false for the test directory")
+
 def testGetXattrAttribute(t, env):
     """Server with xattr support MUST support.
 
@@ -20,19 +39,7 @@ def testGetXattrAttribute(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
-    res = sess.compound([op.putrootfh(), op.getattr(1 << FATTR4_SUPPORTED_ATTRS|1 <<FATTR4_XATTR_SUPPORT)])
-    check(res)
-
-    if FATTR4_SUPPORTED_ATTRS not in res.resarray[-1].obj_attributes:
-        fail("Requested bitmap of supported attributes not provided")
-
-    bitmask = res.resarray[-1].obj_attributes[FATTR4_SUPPORTED_ATTRS]
-    if bitmask & (1 << FATTR4_XATTR_SUPPORT) == 0:
-        fail("xattr_support is not included in the set of supported attributes")
-
-    if FATTR4_XATTR_SUPPORT not in res.resarray[-1].obj_attributes:
-        fail("Server doesn't support extended attributes")
-
+    _probeXattrSupport(t, sess)
 
 def testGetMissingAttr(t, env):
     """Server MUST return NFS4ERR_NOXATTR if value is missing.
@@ -42,6 +49,7 @@ def testGetMissingAttr(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -58,6 +66,7 @@ def testCreateNewAttr(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -71,7 +80,7 @@ def testCreateNewAttr(t, env):
     res = sess.compound([op.putfh(fh), op.getxattr(key)])
     check(res)
     if value != res.resarray[-1].gxr_value:
-        fail("Returned value doesn't")
+        fail("Returned value doesn't match with expected one.")
 
 def testCreateNewIfMissingAttr(t, env):
     """Server MUST update existing attribute with SETXATTR4_EITHER.
@@ -81,6 +90,7 @@ def testCreateNewIfMissingAttr(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -104,6 +114,7 @@ def testUpdateOfMissingAttr(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -122,6 +133,7 @@ def testExclusiveCreateAttr(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -143,6 +155,7 @@ def testUpdateExistingAttr(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -170,6 +183,7 @@ def testRemoveNonExistingAttr(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -188,6 +202,7 @@ def testRemoveExistingAttr(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -209,6 +224,7 @@ def testListNoAttrs(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -232,6 +248,7 @@ def testListAttrs(t, env):
     VERS: 2-
     """
     sess = env.c1.new_client_session(env.testname(t))
+    _probeXattrSupport(t, sess)
     open_op = open_create_file_op(sess, env.testname(t), open_create=OPEN4_CREATE)
     res = sess.compound(open_op + [op.close(0, current_stateid)])
     check(res, NFS4_OK)
@@ -245,13 +262,22 @@ def testListAttrs(t, env):
         res = sess.compound([op.putfh(fh), op.setxattr(SETXATTR4_CREATE, key.encode("UTF-8"), value)])
         check(res)
 
-    res = sess.compound([op.putfh(fh), op.listxattrs(0, 8192)])
-    check(res)
+    xattrs = []
+    cookie = 0
+    while True:
+        res = sess.compound([op.putfh(fh), op.listxattrs(cookie, 8192)])
+        check(res)
+        resok = res.resarray[-1]
+        xattrs += [key.decode("UTF-8") for key in resok.lxr_names]
+        if resok.lxr_eof:
+            break
+        if len(resok.lxr_names) == 0:
+            fail("LISTXATTRS returned no names and eof is FALSE")
+        cookie = resok.lxr_cookie
 
-    xattrs = [key.decode("UTF-8") for key in res.resarray[-1].lxr_names]
     if len(xattrs) != len(keys):
-        fail("Invalid number of entries returuned <expected> %d, <actual> %d" % (len(keys), len(xattrs)))
+        fail("Invalid number of entries returned <expected> %d, <actual> %d" % (len(keys), len(xattrs)))
 
     for key in keys:
         if key not in xattrs:
-            fail("Unexpected attribute received %s" % key)
+            fail("Attribute %s missing from LISTXATTRS reply" % key)

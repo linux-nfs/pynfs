@@ -65,6 +65,7 @@ Server
   PNFS-block:
       Has some very basic facilities for handling block layouts
       Currently functions, as long as client behaves
+      See README-blocklayout for testing a block layout server
 
   PNFS-files:
       Support for pnfs-files has been added (--use_files, --is_ds flags).

@@ -354,8 +354,8 @@ class AuthGss(AuthNone):
         def check_gssapi(qop):
             if qop != cred.qop:
                 # XXX Not sure what error to give here
-                log_gss.warn("unsecure_data: mismatched qop %i != %i" %
-                             (qop, cred.qop))
+                log_gss.warning("unsecure_data: mismatched qop %i != %i",
+                                qop, cred.qop)
                 raise rpclib.RPCUnsuccessfulReply(GARBAGE_ARGS)
 
         cred = cred.body
@@ -393,7 +393,7 @@ class AuthGss(AuthNone):
                 # Can't get here, but doesn't hurt
                 log_gss.error("Unknown service %i for RPCSEC_GSS" % cred.service)
         except GSSError as e:
-            log_gss.warn("unsecure_data: gssapi call returned %s" % str(e))
+            log_gss.warning("unsecure_data: gssapi call returned %s", e)
             raise rpclib.RPCUnsuccessfulReply(GARBAGE_ARGS)
         return data
 
@@ -428,7 +428,7 @@ class AuthGss(AuthNone):
                 log_gss.error("Unknown service %i for RPCSEC_GSS" % cred.service)
         except GSSError as e:
             # XXX What now?
-            log_gss.warn("secure_data: gssapi call returned %s" % str(e))
+            log_gss.warning("secure_data: gssapi call returned %s", e)
             raise
         return data
 
@@ -463,8 +463,8 @@ class AuthGss(AuthNone):
             try:
                 qop = self._get_context(body.cred.body.handle).verify_signature(data, body.verf.body)
             except GSSError as e:
-                log_gss.warn("Verifier checksum failed verification with %s" %
-                             str(e))
+                log_gss.warning("Verifier checksum failed verification with %s",
+                                e)
                 return False
             body.cred.body.qop = qop # XXX Where store this?
             log_gss.debug("verifier checks out (qop=%i)" % qop)
@@ -481,7 +481,7 @@ class AuthGss(AuthNone):
         log_gss.debug("check_auth called with %r" % msg)
         # Check that cred and verf had no XDR errors
         if getattr(msg.cred, "opaque", True):
-            log_gss.warn("XDR problem unpacking cred")
+            log_gss.warning("XDR problem unpacking cred")
             log_gss.info("DENYing msg with AUTH_BADCRED")
             auth_error(AUTH_BADCRED)
         cred = msg.cred.body
@@ -597,7 +597,7 @@ class AuthGss(AuthNone):
                 res = p.unpack_rpc_gss_init_res()
                 p.done()
             except:
-                log_gss.warn("Failure unpacking gss_init_res")
+                log_gss.warning("Failure unpacking gss_init_res")
                 raise SecError("Failure unpacking gss_init_res")
             if self.is_NULL(verf):
                 if res.gss_major == GSS_S_COMPLETE:
