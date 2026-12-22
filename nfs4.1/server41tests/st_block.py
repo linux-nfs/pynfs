@@ -635,7 +635,9 @@ def testCommitEmptyBody(t, env):
 
     A pnfs_block_layoutupdate4 (RFC 5663 section 2.3.2) starts with an
     extent count, so a zero-length lou_body does not decode.  BLOCK3
-    sends an empty extent list instead.
+    sends an empty extent list instead.  Neither RFC 5663 nor RFC 8881
+    requires a server to reject a body that does not decode, so warn if
+    the LAYOUTCOMMIT succeeds.
 
     FLAGS: block
     CODE: BLOCK11
@@ -651,8 +653,11 @@ def testCommitEmptyBody(t, env):
                                              layoutupdate4(
                                                  LAYOUT4_BLOCK_VOLUME,
                                                  b""))])
-        check(res, [NFS4ERR_BADXDR, NFS4ERR_INVAL, NFS4ERR_BADLAYOUT],
+        check(res, [NFS4_OK, NFS4ERR_BADXDR, NFS4ERR_INVAL,
+                    NFS4ERR_BADLAYOUT],
               msg="LAYOUTCOMMIT with a zero-length body")
         passed = True
     finally:
         _discard(env, sess, fh, lo_stateid, passed)
+    if res.status == NFS4_OK:
+        t.pass_warn("LAYOUTCOMMIT with a zero-length body succeeded")
