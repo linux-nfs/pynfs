@@ -45,5 +45,5 @@ which the tests report as a warning.
 BLOCK6 and BLOCK8 commit blocks that nothing wrote, and so do BLOCK7,
 BLOCK9 and BLOCK10 on a server that accepts their commits. Until each
 test truncates its file at the end, the file reads as whatever the
-volume held in those blocks. The tests create their files mode
-0600, but run them on a volume that holds nothing sensitive.
+volume held in those blocks. BLOCK6 to BLOCK11 create their files
+mode 0600, but run them on a volume that holds nothing sensitive.
