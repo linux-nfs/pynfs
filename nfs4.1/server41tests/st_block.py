@@ -570,8 +570,10 @@ def testCommitHole(t, env):
     GETATTR the file, and its space used must not have grown. With
     NFSv4.2, SEEK must not find new data in the hole either, as a server
     that maps the hole onto blocks the file already holds does not grow
-    its space used. Warn if the LAYOUTCOMMIT succeeds or returns
-    NFS4ERR_IO.
+    its space used. Neither RFC 5663 nor RFC 8881 forbids allocating the
+    hole, but BLOCK7 to BLOCK10 fail a server that does, because the new
+    blocks can expose the old contents of the volume as file data. Warn
+    if the LAYOUTCOMMIT succeeds or returns NFS4ERR_IO.
 
     FLAGS: block
     CODE: BLOCK7
