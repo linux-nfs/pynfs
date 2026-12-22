@@ -498,12 +498,16 @@ def _hole_data(env, sess, fh, when):
         return None
     return seek.sr_offset
 
-def _commit_refused(t, env, sess, fh, lo_stateid, extents, what):
+def _commit_refused(t, env, sess, fh, lo_stateid, extents, what, laid_out=0):
     """After the LAYOUTCOMMIT, the server must still be able to GETATTR
-    the file and must not have allocated anything for it.  With NFSv4.2,
-    data that SEEK finds in the second MiB of the file fails the test
-    unless SEEK found the same data there before the LAYOUTCOMMIT.  A
+    the file and must not have allocated anything for the hole.  With
+    NFSv4.2, data that SEEK finds in the second MiB of the file fails the
+    test unless SEEK found the same data there before the LAYOUTCOMMIT.  A
     server whose SEEK reports every offset as data finds it both times.
+
+    laid_out is the number of bytes in extents that the layout handed
+    out.  Space used can grow by that much, as a server can wait for the
+    LAYOUTCOMMIT to count those blocks.
 
     RFC 8881 section 18.42.3 permits a server to reject the commit but
     does not require it, so success without allocation is a warning.
@@ -519,7 +523,7 @@ def _commit_refused(t, env, sess, fh, lo_stateid, extents, what):
         check(res, [NFS4_OK, NFS4ERR_BADLAYOUT, NFS4ERR_INVAL, NFS4ERR_IO],
               msg="LAYOUTCOMMIT of %s" % what)
         after = _space_used(t, sess, fh, "after")
-        if after > before:
+        if after > before + laid_out:
             fail("Space used grew from %d to %d after the LAYOUTCOMMIT of "
                  "%s" % (before, after, what))
         data = _hole_data(env, sess, fh, "after")
@@ -533,8 +537,8 @@ def _commit_refused(t, env, sess, fh, lo_stateid, extents, what):
         t.pass_warn("LAYOUTCOMMIT of %s returned NFS4ERR_IO, not "
                     "NFS4ERR_BADLAYOUT or NFS4ERR_INVAL" % what)
     if res.status == NFS4_OK:
-        t.pass_warn("LAYOUTCOMMIT of %s succeeded, though space used did "
-                    "not grow" % what)
+        t.pass_warn("LAYOUTCOMMIT of %s succeeded, with space used %d before "
+                    "and %d after" % (what, before, after))
 
 def testCommitLaidOut(t, env):
     """LAYOUTCOMMIT of the range of an RW layout
@@ -581,7 +585,10 @@ def testCommitHole(t, env):
                     "a 64 KiB hole that no layout covered")
 
 def testCommitLaidOutAndHole(t, env):
-    """LAYOUTCOMMIT of an RW layout's range and a hole allocates nothing
+    """LAYOUTCOMMIT of an RW layout's range and a hole skips the hole
+
+    The hole is twice the size of the layout's range, so that allocating
+    it grows space used by more than committing that range can.
 
     FLAGS: block
     CODE: BLOCK8
@@ -590,10 +597,11 @@ def testCommitLaidOutAndHole(t, env):
     sess, fh, lo_stateid, bs, laid = _commit_setup(t, env)
     e = laid[-1]
     _commit_refused(t, env, sess, fh, lo_stateid,
-                    laid + [_commit_extent(e.bex_vol_id, 1 << 20, 65536,
+                    laid + [_commit_extent(e.bex_vol_id, 1 << 20, 2 * 65536,
                                            e.bex_storage_offset +
                                            e.bex_length)],
-                    "the laid out range and a hole that no layout covered")
+                    "the laid out range and a hole that no layout covered",
+                    laid_out=65536)
 
 def testCommitBlockHole(t, env):
     """LAYOUTCOMMIT of a one-block hole outside any layout allocates nothing
