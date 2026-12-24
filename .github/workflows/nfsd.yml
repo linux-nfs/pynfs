@@ -54,6 +54,7 @@ jobs:
         if: always()
         run: |
           python "$GITHUB_WORKSPACE/.github/scripts/check-results.py" \
+            --known-failures="$GITHUB_WORKSPACE/known-failures/linux-nfsd/nfs4.0" \
             "$RUNNER_TEMP/results.json"
 
   nfs41:
@@ -98,4 +99,6 @@ jobs:
         continue-on-error: ${{ matrix.minorversion == 1 }}
         run: |
           python "$GITHUB_WORKSPACE/.github/scripts/check-results.py" \
+            --known-failures="$GITHUB_WORKSPACE/known-failures/linux-nfsd/nfs4.1" \
+            --minorversion=${{ matrix.minorversion }} \
             "$RUNNER_TEMP/results.json"

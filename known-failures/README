@@ -32,6 +32,13 @@ Fields:
                 is merged: {"commit": "<12 hex digits>",
                 "release": "<first release with the fix>"}.
 
+The nfsd workflow passes the linux-nfsd directory for its suite to
+.github/scripts/check-results.py. A failed test that has an entry does
+not fail the job. check-results.py matches an entry by the test's CODE
+alone, so a listed test that starts to fail for a different reason
+does not fail the job either. A test that passes while its entry has
+"fixed": null is reported in the job summary.
+
 Keep the entry after the fix is merged. Servers built from older
 releases still fail the test, and the "fixed" field tells a tester
 which releases those are. Remove the entry once no supported release
