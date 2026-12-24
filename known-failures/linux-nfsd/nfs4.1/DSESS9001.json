@@ -1,0 +1,7 @@
+{
+    "code": "DSESS9001",
+    "test": "st_destroy_session.testDestroy",
+    "reason": "NFSD accepts a DESTROY_SESSION sent on a connection that is not associated with the session. RFC 8881 Section 18.37.3 requires an associated connection, and the test expects NFS4ERR_CONN_NOT_BOUND_TO_SESSION.",
+    "issue": null,
+    "fixed": null
+}
