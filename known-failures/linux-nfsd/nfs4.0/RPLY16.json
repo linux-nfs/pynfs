@@ -1,0 +1,10 @@
+{
+    "code": "RPLY16",
+    "test": "st_replay.testFailedOpenConfirmReplay",
+    "reason": "NFSD does not cache the reply to an OPEN_CONFIRM that fails with NFS4ERR_OLD_STATEID, and replies to the resend with the open-owner's previous cached reply. The test expects NFS4ERR_OLD_STATEID.",
+    "issue": null,
+    "fixed": {
+        "commit": "9e56be7d2afa",
+        "release": "v7.5"
+    }
+}

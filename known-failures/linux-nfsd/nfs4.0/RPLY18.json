@@ -1,0 +1,10 @@
+{
+    "code": "RPLY18",
+    "test": "st_replay.testFailedCloseReplay",
+    "reason": "NFSD does not cache the reply to a CLOSE that fails with NFS4ERR_OLD_STATEID, and replies to the resend with NFS4_OK from the open-owner's previous cached reply. The test expects NFS4ERR_OLD_STATEID.",
+    "issue": null,
+    "fixed": {
+        "commit": "9e56be7d2afa",
+        "release": "v7.5"
+    }
+}

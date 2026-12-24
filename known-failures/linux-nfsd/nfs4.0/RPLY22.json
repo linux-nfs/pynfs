@@ -1,0 +1,10 @@
+{
+    "code": "RPLY22",
+    "test": "st_replay.testFailedOpenReplayStaleFh",
+    "reason": "NFSD verifies the filehandle from the open-owner's earlier OPEN before it replays a failed OPEN, and replies to the resend with NFS4ERR_STALE when that file has been removed. The test expects NFS4ERR_NOENT.",
+    "issue": null,
+    "fixed": {
+        "commit": "9e56be7d2afa",
+        "release": "v7.5"
+    }
+}
