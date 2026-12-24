@@ -1,0 +1,38 @@
+Known failures
+==============
+
+Each file here records one test that a server implementation is known
+to fail, so that a tester can tell an expected failure from a new one.
+
+Layout:
+
+    known-failures/<server>/<suite>/<CODE>.json
+
+<server> names the implementation, for example linux-nfsd. <suite> is
+the test suite directory, nfs4.0 or nfs4.1. Many test codes exist in
+both suites, so the suite is part of the path. <CODE> is the test's
+CODE, as "testserver.py --showcodes" prints it.
+
+List a test only when the server is at fault. A test that fails
+because of how the run was set up does not belong here. For example,
+--maketree cannot create device nodes on a Linux NFSD export unless the
+tests run as uid 0.
+
+Fields:
+
+    code        The test's CODE. Matches the file name.
+    test        The test's module and function.
+    reason      One line: what the server does and what the test
+                expects.
+    conditions  Optional. Limits the entry to some runs. Recognized
+                keys: "minorversion", a list of minor versions.
+                Without this field the entry applies to every run.
+    issue       URL of the issue that discusses the failure, or null.
+    fixed       null while the server still fails the test. Once a fix
+                is merged: {"commit": "<12 hex digits>",
+                "release": "<first release with the fix>"}.
+
+Keep the entry after the fix is merged. Servers built from older
+releases still fail the test, and the "fixed" field tells a tester
+which releases those are. Remove the entry once no supported release
+of the server fails the test.
