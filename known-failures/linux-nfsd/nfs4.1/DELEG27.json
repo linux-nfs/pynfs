@@ -1,0 +1,10 @@
+{
+    "code": "DELEG27",
+    "test": "st_delegation.testCbGetattrAfterSyncWrite",
+    "reason": "After a FILE_SYNC4 WRITE under a write delegation, NFSD reports a time_modify to a second client's GETATTR that differs from the time_modify after the WRITE. The test expects time_modify not to change once the WRITE completes.",
+    "conditions": {
+        "minorversion": [2]
+    },
+    "issue": null,
+    "fixed": null
+}
