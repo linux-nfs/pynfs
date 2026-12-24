@@ -1,0 +1,10 @@
+{
+    "code": "RPLY15",
+    "test": "st_replay.testFailedOpenReplay",
+    "reason": "NFSD does not cache the reply to an OPEN that fails with NFS4ERR_NOENT, and replies to the resend with the open-owner's previous cached reply. The test expects NFS4ERR_NOENT.",
+    "issue": null,
+    "fixed": {
+        "commit": "9e56be7d2afa",
+        "release": "v7.5"
+    }
+}

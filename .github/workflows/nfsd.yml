@@ -54,6 +54,7 @@ jobs:
         if: always()
         run: |
           python "$GITHUB_WORKSPACE/.github/scripts/check-results.py" \
+            --known-failures="$GITHUB_WORKSPACE/known-failures/linux-nfsd/nfs4.0" \
             "$RUNNER_TEMP/results.json"
 
   nfs41:
@@ -65,7 +66,7 @@ jobs:
       matrix:
         minorversion: [1, 2]
     env:
-      PYNFS_GROUPS: all callback
+      PYNFS_GROUPS: all callback destroy_session
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-nfsd
@@ -98,4 +99,6 @@ jobs:
         continue-on-error: ${{ matrix.minorversion == 1 }}
         run: |
           python "$GITHUB_WORKSPACE/.github/scripts/check-results.py" \
+            --known-failures="$GITHUB_WORKSPACE/known-failures/linux-nfsd/nfs4.1" \
+            --minorversion=${{ matrix.minorversion }} \
             "$RUNNER_TEMP/results.json"

@@ -1,0 +1,10 @@
+{
+    "code": "RPLY25",
+    "test": "st_replay.testFailedUnlockReplaysLargeDenial",
+    "reason": "NFSD does not cache the reply to a LOCKU that fails with NFS4ERR_OLD_STATEID, and replies to the resend with the lock-owner's previous cached reply, a LOCK denial. The test expects NFS4ERR_OLD_STATEID.",
+    "issue": null,
+    "fixed": {
+        "commit": "9e56be7d2afa",
+        "release": "v7.5"
+    }
+}

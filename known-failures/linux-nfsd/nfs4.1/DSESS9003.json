@@ -1,0 +1,7 @@
+{
+    "code": "DSESS9003",
+    "test": "st_destroy_session.testDestroy3",
+    "reason": "NFSD drops a CB_RECALL that has no reply when the client destroys its session, and does not send the recall on the session the client creates next.",
+    "issue": null,
+    "fixed": null
+}
