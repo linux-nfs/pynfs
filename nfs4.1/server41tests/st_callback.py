@@ -135,7 +135,7 @@ def testCbNotifyLockExpiredClient(t, env):
     res = close_file(sess1, fh1, stateid=stateid1)
     check(res)
 
-    cb.wait(10)
+    _notify_lock_wait(cb, sess2, 10)
     if cb.is_set():
         res = sess2.compound([op.putfh(fh2), lock_op])
         check(res)
@@ -156,6 +156,21 @@ def testCbNotifyLockExpiredClient(t, env):
 # How long to wait for a CB_NOTIFY_LOCK after the conflicting lock
 # is released.
 NOTIFY_LOCK_WAIT = 10
+
+def _notify_lock_wait(notified, sess, timeout):
+    """Wait for a CB_NOTIFY_LOCK while renewing the lease of sess"""
+    res = sess.compound([op.putrootfh(), op.getattr(1 << FATTR4_LEASE_TIME)])
+    check(res)
+    lease_time = res.resarray[-1].obj_attributes[FATTR4_LEASE_TIME]
+
+    waited = 0
+    while waited < timeout:
+        step = min(lease_time / 2, timeout - waited)
+        if notified.wait(step):
+            break
+        waited += step
+        res = sess.compound([])
+        check(res)
 
 def _new_owner_lock_op(open_stateid, owner, locktype):
     """LOCK of the whole file by a new lock owner"""
@@ -241,7 +256,7 @@ def testCbNotifyLockBlocking(t, env):
     s = _notify_lock_conflict(t, env, WRITEW_LT)
     _notify_lock_release(s)
 
-    s["notified"].wait(NOTIFY_LOCK_WAIT)
+    _notify_lock_wait(s["notified"], s["sess2"], NOTIFY_LOCK_WAIT)
     # RFC 8881 Section 20.11.4: a server that implements CB_NOTIFY_LOCK
     # "is not required to use it in any particular case."
     if not s["notifies"]:
@@ -265,7 +280,7 @@ def testCbNotifyLockNonBlocking(t, env):
     s = _notify_lock_conflict(t, env, WRITE_LT)
     _notify_lock_release(s)
 
-    s["notified"].wait(NOTIFY_LOCK_WAIT)
+    _notify_lock_wait(s["notified"], s["sess2"], NOTIFY_LOCK_WAIT)
     # RFC 8881 Section 20.11.3 defines CB_NOTIFY_LOCK for any denied
     # LOCK, so the callback is unexpected here but not forbidden.
     if s["notifies"]:
