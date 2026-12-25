@@ -213,9 +213,11 @@ def testCbNotifyLockBlocking(t, env):
     _notify_lock_release(s)
 
     s["notified"].wait(NOTIFY_LOCK_WAIT)
+    # RFC 8881 Section 20.11.4: a server that implements CB_NOTIFY_LOCK
+    # "is not required to use it in any particular case."
     if not s["notifies"]:
-        fail("Did not receive CB_NOTIFY_LOCK within %d seconds of LOCKU"
-             % NOTIFY_LOCK_WAIT)
+        t.pass_warn("Did not receive CB_NOTIFY_LOCK within %d seconds of "
+                    "LOCKU" % NOTIFY_LOCK_WAIT)
     arg = s["notifies"][0]
     if arg.cnla_fh != s["fh2"]:
         fail("CB_NOTIFY_LOCK has the wrong filehandle")
@@ -239,8 +241,10 @@ def testCbNotifyLockNonBlocking(t, env):
     _notify_lock_release(s)
 
     s["notified"].wait(NOTIFY_LOCK_WAIT)
+    # RFC 8881 Section 20.11.3 defines CB_NOTIFY_LOCK for any denied
+    # LOCK, so the callback is unexpected here but not forbidden.
     if s["notifies"]:
-        fail("Received CB_NOTIFY_LOCK for a non-blocking LOCK")
+        t.pass_warn("Received CB_NOTIFY_LOCK for a non-blocking LOCK")
 
     res = s["sess2"].compound([op.putfh(s["fh2"]), s["lock_op2"]])
     check(res, msg="WRITE_LT retried after the conflicting lock was released")
