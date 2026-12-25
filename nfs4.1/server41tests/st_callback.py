@@ -129,7 +129,10 @@ def testCbNotifyLockExpiredClient(t, env):
         res = sess2.compound([op.putfh(fh2), lock_op])
         check(res)
     else:
-        fail("Did not receive CB_NOTIFY_LOCK")
+        # RFC 8881 Section 20.11.4: "The server is not required to
+        # implement this callback, and even if it does, it is not
+        # required to use it in any particular case."
+        t.pass_warn("Did not receive CB_NOTIFY_LOCK")
 
     res = close_file(sess2, fh2, stateid=stateid2)
     check(res)
