@@ -203,8 +203,7 @@ def _notify_lock_release(s):
     check(res)
 
 def testCbNotifyLockBlocking(t, env):
-    """A blocking LOCK denied by another client's lock gets a
-    CB_NOTIFY_LOCK when that lock is released
+    """CB_NOTIFY_LOCK follows the release of a lock that denied a WRITEW_LT
 
     FLAGS: callback all
     CODE: CALLBACK2
@@ -231,8 +230,7 @@ def testCbNotifyLockBlocking(t, env):
     check(res)
 
 def testCbNotifyLockNonBlocking(t, env):
-    """A non-blocking LOCK denied by another client's lock does not get
-    a CB_NOTIFY_LOCK when that lock is released
+    """No CB_NOTIFY_LOCK follows the release of a lock that denied a WRITE_LT
 
     FLAGS: callback all
     CODE: CALLBACK3
