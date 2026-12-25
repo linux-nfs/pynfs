@@ -789,7 +789,9 @@ class ByteEntry(StateTableEntry):
     def add_lock(self, type, start, end):
         """Try to add a lock for the lockowner implicit in self.key."""
         new_lock = ByteLock(type, start, end)
-        self._state.find_conflicts(self.key, new_lock)
+        # A lock owner's locks are kept per open owner, and none of
+        # them conflict with that lock owner's own request.
+        self._state.find_conflicts((self.key[0], None, self.key[2]), new_lock)
         # BUG this code does not fully comply with draft22 9.5
         if POSIXLOCK:
             self.add_posix_lock(new_lock)
