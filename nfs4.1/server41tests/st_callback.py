@@ -39,6 +39,7 @@ def testCbNotifyLockExpiredClient(t, env):
     lock_op = op.lock(WRITE_LT, False, 0, NFS4_UINT64_MAX, locker)
     res = sess1.compound([op.putfh(fh1), lock_op])
     check(res, NFS4_OK)
+    lock_stateid1 = res.resarray[-1].lock_stateid
 
     # create the second client
     c2 = env.c1.new_client(b"%s_2" % env.testname(t))
@@ -76,8 +77,12 @@ def testCbNotifyLockExpiredClient(t, env):
     # a courteous server may have kept the client around anyway - forcibly expire it
     env.serverhelper(b"expire %s_2" % env.testname(t))
 
-    # close the file on the first client and see if the second client
-    # gets a CB_NOTIFY_LOCK (it shouldn't!)
+    # unlock and close the file on the first client and see if the
+    # second client gets a CB_NOTIFY_LOCK (it shouldn't!)
+    res = sess1.compound([op.putfh(fh1),
+                          op.locku(WRITE_LT, 0, lock_stateid1,
+                                   0, NFS4_UINT64_MAX)])
+    check(res)
     res = close_file(sess1, fh1, stateid=stateid1)
     check(res)
 
@@ -99,6 +104,7 @@ def testCbNotifyLockExpiredClient(t, env):
     lock_op = op.lock(WRITE_LT, False, 0, NFS4_UINT64_MAX, locker)
     res = sess1.compound([op.putfh(fh1), lock_op])
     check(res, NFS4_OK)
+    lock_stateid1 = res.resarray[-1].lock_stateid
 
     # set up the second client again
     c2 = env.c1.new_client(b"%s_2" % env.testname(t))
@@ -119,14 +125,24 @@ def testCbNotifyLockExpiredClient(t, env):
     res = sess2.compound([op.putfh(fh2), lock_op])
     check(res, NFS4ERR_DENIED)
 
-    # close the file on the first client and see if the second client
-    # gets a CB_NOTIFY_LOCK.  If it does, try to obtain the lock.
+    # unlock and close the file on the first client and see if the
+    # second client gets a CB_NOTIFY_LOCK.  If it does, try to obtain
+    # the lock.
+    res = sess1.compound([op.putfh(fh1),
+                          op.locku(WRITE_LT, 0, lock_stateid1,
+                                   0, NFS4_UINT64_MAX)])
+    check(res)
     res = close_file(sess1, fh1, stateid=stateid1)
     check(res)
 
     cb.wait(10)
     if cb.is_set():
         res = sess2.compound([op.putfh(fh2), lock_op])
+        check(res)
+        res = sess2.compound([op.putfh(fh2),
+                              op.locku(READ_LT, 0,
+                                       res.resarray[-1].lock_stateid,
+                                       0, NFS4_UINT64_MAX)])
         check(res)
     else:
         # RFC 8881 Section 20.11.4: "The server is not required to
@@ -202,6 +218,20 @@ def _notify_lock_release(s):
     res = close_file(s["sess1"], s["fh1"], stateid=s["open_stateid1"])
     check(res)
 
+def _notify_lock_retry(s, msg):
+    """Retry the second client's LOCK, then unlock and close its file"""
+    res = s["sess2"].compound([op.putfh(s["fh2"]), s["lock_op2"]])
+    check(res, msg=msg)
+    # RFC 8881 Section 9.8 permits a server to return
+    # NFS4ERR_LOCKS_HELD for the CLOSE of a file that is still locked.
+    res = s["sess2"].compound([op.putfh(s["fh2"]),
+                               op.locku(WRITE_LT, 0,
+                                        res.resarray[-1].lock_stateid,
+                                        0, NFS4_UINT64_MAX)])
+    check(res, msg="LOCKU by the second client")
+    res = close_file(s["sess2"], s["fh2"], stateid=s["open_stateid2"])
+    check(res)
+
 def testCbNotifyLockBlocking(t, env):
     """CB_NOTIFY_LOCK follows the release of a lock that denied a WRITEW_LT
 
@@ -224,10 +254,7 @@ def testCbNotifyLockBlocking(t, env):
         fail("CB_NOTIFY_LOCK has lock owner %r, expected %r" %
              (arg.cnla_lock_owner.owner, b"lock2"))
 
-    res = s["sess2"].compound([op.putfh(s["fh2"]), s["lock_op2"]])
-    check(res, msg="WRITEW_LT retried after CB_NOTIFY_LOCK")
-    res = close_file(s["sess2"], s["fh2"], stateid=s["open_stateid2"])
-    check(res)
+    _notify_lock_retry(s, "WRITEW_LT retried after CB_NOTIFY_LOCK")
 
 def testCbNotifyLockNonBlocking(t, env):
     """No CB_NOTIFY_LOCK follows the release of a lock that denied a WRITE_LT
@@ -244,7 +271,5 @@ def testCbNotifyLockNonBlocking(t, env):
     if s["notifies"]:
         t.pass_warn("Received CB_NOTIFY_LOCK for a non-blocking LOCK")
 
-    res = s["sess2"].compound([op.putfh(s["fh2"]), s["lock_op2"]])
-    check(res, msg="WRITE_LT retried after the conflicting lock was released")
-    res = close_file(s["sess2"], s["fh2"], stateid=s["open_stateid2"])
-    check(res)
+    _notify_lock_retry(s, "WRITE_LT retried after the conflicting lock "
+                          "was released")
