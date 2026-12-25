@@ -106,12 +106,8 @@ class ByteLock(object):
         str = ("WRITE" if self.iswrite else "READ")
         return "%sLOCK: %i to %i" % (str, self.start, self.end)
 
-    def __cmp__(self, other):
-        out = cmp(self.start, other.start)
-        if out == 0:
-            return cmp(self.end, other.end)
-        else:
-            return out
+    def __eq__(self, other):
+        return (self.start, self.end) == (other.start, other.end)
 
     def overlaps(self, start, end, exact=False):
         """Returns True if given range overlaps that of lock.
@@ -417,9 +413,9 @@ class ByteState(FileStateTyped):
         """
         def match(template, key):
             for i,j in zip(template, key):
-                if i==j or i is None:
-                    return True
-            return False
+                if not (i==j or i is None):
+                    return False
+            return True
         for e in self._tree.itervalues():
             if match(key_template, e.key):
                 # Ignore locks in subtree indicated by key
@@ -793,7 +789,9 @@ class ByteEntry(StateTableEntry):
     def add_lock(self, type, start, end):
         """Try to add a lock for the lockowner implicit in self.key."""
         new_lock = ByteLock(type, start, end)
-        self._state.find_conflicts(self.key, new_lock)
+        # A lock owner's locks are kept per open owner, and none of
+        # them conflict with that lock owner's own request.
+        self._state.find_conflicts((self.key[0], None, self.key[2]), new_lock)
         # BUG this code does not fully comply with draft22 9.5
         if POSIXLOCK:
             self.add_posix_lock(new_lock)
