@@ -136,7 +136,8 @@ def testCbNotifyLockExpiredClient(t, env):
     check(res)
 
     _notify_lock_wait(cb, sess2, 10)
-    if cb.is_set():
+    notified = cb.is_set()
+    if notified:
         res = sess2.compound([op.putfh(fh2), lock_op])
         check(res)
         res = sess2.compound([op.putfh(fh2),
@@ -144,14 +145,15 @@ def testCbNotifyLockExpiredClient(t, env):
                                        res.resarray[-1].lock_stateid,
                                        0, NFS4_UINT64_MAX)])
         check(res)
-    else:
+
+    res = close_file(sess2, fh2, stateid=stateid2)
+    check(res)
+
+    if not notified:
         # RFC 8881 Section 20.11.4: "The server is not required to
         # implement this callback, and even if it does, it is not
         # required to use it in any particular case."
         t.pass_warn("Did not receive CB_NOTIFY_LOCK")
-
-    res = close_file(sess2, fh2, stateid=stateid2)
-    check(res)
 
 # How long to wait for a CB_NOTIFY_LOCK after the conflicting lock
 # is released.
@@ -211,6 +213,14 @@ def _notify_lock_conflict(t, env, locktype):
     fh2 = res.resarray[-1].object
     open_stateid2 = res.resarray[-2].stateid
     if not res.resarray[-2].rflags & OPEN4_RESULT_MAY_NOTIFY_LOCK:
+        res = close_file(sess2, fh2, stateid=open_stateid2)
+        check(res)
+        res = sess1.compound([op.putfh(fh1),
+                              op.locku(WRITE_LT, 0, lock_stateid1,
+                                       0, NFS4_UINT64_MAX)])
+        check(res, msg="LOCKU by the first client")
+        res = close_file(sess1, fh1, stateid=open_stateid1)
+        check(res)
         t.fail_support("Server did not set OPEN4_RESULT_MAY_NOTIFY_LOCK")
 
     lock_op2 = _new_owner_lock_op(open_stateid2, b"lock2", locktype)
@@ -257,19 +267,23 @@ def testCbNotifyLockBlocking(t, env):
     _notify_lock_release(s)
 
     _notify_lock_wait(s["notified"], s["sess2"], NOTIFY_LOCK_WAIT)
+    notifies = list(s["notifies"])
+    if notifies:
+        arg = notifies[0]
+        if arg.cnla_fh != s["fh2"]:
+            fail("CB_NOTIFY_LOCK has the wrong filehandle")
+        if arg.cnla_lock_owner.owner != b"lock2":
+            fail("CB_NOTIFY_LOCK has lock owner %r, expected %r" %
+                 (arg.cnla_lock_owner.owner, b"lock2"))
+
+    _notify_lock_retry(s, "WRITEW_LT retried after the conflicting lock "
+                          "was released")
+
     # RFC 8881 Section 20.11.4: a server that implements CB_NOTIFY_LOCK
     # "is not required to use it in any particular case."
-    if not s["notifies"]:
+    if not notifies:
         t.pass_warn("Did not receive CB_NOTIFY_LOCK within %d seconds of "
                     "LOCKU" % NOTIFY_LOCK_WAIT)
-    arg = s["notifies"][0]
-    if arg.cnla_fh != s["fh2"]:
-        fail("CB_NOTIFY_LOCK has the wrong filehandle")
-    if arg.cnla_lock_owner.owner != b"lock2":
-        fail("CB_NOTIFY_LOCK has lock owner %r, expected %r" %
-             (arg.cnla_lock_owner.owner, b"lock2"))
-
-    _notify_lock_retry(s, "WRITEW_LT retried after CB_NOTIFY_LOCK")
 
 def testCbNotifyLockNonBlocking(t, env):
     """No CB_NOTIFY_LOCK follows the release of a lock that denied a WRITE_LT
@@ -281,10 +295,12 @@ def testCbNotifyLockNonBlocking(t, env):
     _notify_lock_release(s)
 
     _notify_lock_wait(s["notified"], s["sess2"], NOTIFY_LOCK_WAIT)
-    # RFC 8881 Section 20.11.3 defines CB_NOTIFY_LOCK for any denied
-    # LOCK, so the callback is unexpected here but not forbidden.
-    if s["notifies"]:
-        t.pass_warn("Received CB_NOTIFY_LOCK for a non-blocking LOCK")
+    notifies = list(s["notifies"])
 
     _notify_lock_retry(s, "WRITE_LT retried after the conflicting lock "
                           "was released")
+
+    # RFC 8881 Section 20.11.3 defines CB_NOTIFY_LOCK for any denied
+    # LOCK, so the callback is unexpected here but not forbidden.
+    if notifies:
+        t.pass_warn("Received CB_NOTIFY_LOCK for a non-blocking LOCK")
