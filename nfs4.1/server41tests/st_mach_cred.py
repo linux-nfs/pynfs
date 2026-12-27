@@ -71,7 +71,12 @@ def _io_with_mach_op(t, env, io_op, io_name, mach_op=_close, mach_name="CLOSE"):
     Section 2.6.3.1.1.7 requires PUTFH to return NFS4ERR_WRONGSEC on
     a security tuple mismatch. READ and WRITE are not in
     spo_must_allow, so the machine credential does not exempt the
-    COMPOUND. PUTFH, mach_op(stateid) alone has to succeed.
+    COMPOUND. NFSD accepts PUTFH, mach_op(stateid) alone with the
+    machine credential even though krb5i is not in the export's sec=
+    list, and the test expects NFS4_OK. Section 2.6.3.1.1.7 does not
+    exempt a spo_must_allow operation from the NFS4ERR_WRONGSEC
+    requirement, so another server can return NFS4ERR_WRONGSEC
+    instead.
     For LOCKU, a LOCK sent with krb5p supplies the lock stateid. For
     DELEGRETURN, the krb5p OPEN asks for a delegation.
     """
