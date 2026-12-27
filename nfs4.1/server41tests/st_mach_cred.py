@@ -28,11 +28,17 @@ def _mach_cred_session(t, env, allow, need):
        env.opts.service != rpc_gss_svc_integrity:
         t.fail_support("Needs --security=krb5i")
 
+    enforce = 1 << OP_CREATE_SESSION
     protect = state_protect4_a(SP4_MACH_CRED,
-                               spa_mach_ops=state_protect_ops4(0, allow))
+                               spa_mach_ops=state_protect_ops4(enforce, allow))
     c = env.c1.new_client(env.testname(t), protect=protect)
     if c.protect.type != SP4_MACH_CRED:
-        t.fail_support("Server does not support SP4_MACH_CRED")
+        # The state protection method of a client ID is set by spa_how,
+        # and the spo_must_enforce result MUST include a requested
+        # CREATE_SESSION (RFC 8881 Section 18.35.3). A reply with
+        # another spr_how does not carry spo_must_enforce.
+        t.fail("EXCHANGE_ID returned spr_how %d, expected SP4_MACH_CRED" %
+               c.protect.type)
     for opnum in need:
         if not c.protect.must_allow & (1 << opnum):
             t.fail_support("Server does not allow %s with the machine "
