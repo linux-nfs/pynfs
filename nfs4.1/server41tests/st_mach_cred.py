@@ -121,6 +121,15 @@ def _io_with_mach_op(t, env, io_op, io_name, mach_op=_close, mach_name="CLOSE"):
             mach_stateid = deleg.read.stateid
         else:
             t.fail_support("Server did not grant a delegation")
+    elif mach_op is _open_downgrade:
+        # OPEN_DOWNGRADE to READ needs an OPEN for READ by the same
+        # open-owner (RFC 8881 Section 18.18.3).
+        ops = open_create_file_op(sess, owner, path,
+                                  access=OPEN4_SHARE_ACCESS_READ)
+        res = sess.compound(ops, credinfo=cred_p)
+        check(res, msg="OPEN for READ of the test file with krb5p")
+        stateid = res.resarray[-2].stateid
+        mach_stateid = stateid
     elif mach_op is _locku:
         locker = locker4(open_owner=open_to_lock_owner4(0, stateid, 0,
                                         lock_owner4(0, b"lock_%s" % name)),
