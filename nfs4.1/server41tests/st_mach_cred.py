@@ -16,7 +16,7 @@ def _privacy_cred(env):
     cred.service = rpc_gss_svc_privacy
     return cred
 
-def _mach_cred_session(t, env, allow):
+def _mach_cred_session(t, env, allow, need):
     """Create a session whose client ID uses SP4_MACH_CRED
 
     The machine credential is env.cred1, so the test has to run
@@ -33,6 +33,10 @@ def _mach_cred_session(t, env, allow):
     c = env.c1.new_client(env.testname(t), protect=protect)
     if c.protect.type != SP4_MACH_CRED:
         t.fail_support("Server does not support SP4_MACH_CRED")
+    for opnum in need:
+        if not c.protect.must_allow & (1 << opnum):
+            t.fail_support("Server does not allow %s with the machine "
+                           "credential" % nfs_opnum4[opnum])
     sess = c.create_session()
     sess.compound([op.reclaim_complete(FALSE)])
     return sess
@@ -49,6 +53,9 @@ def _locku(stateid):
 
 def _delegreturn(stateid):
     return op.delegreturn(stateid)
+
+_mach_opnum = {_close: OP_CLOSE, _open_downgrade: OP_OPEN_DOWNGRADE,
+               _locku: OP_LOCKU, _delegreturn: OP_DELEGRETURN}
 
 def _got_deleg(deleg):
     return deleg.delegation_type not in (OPEN_DELEGATE_NONE,
@@ -69,7 +76,8 @@ def _io_with_mach_op(t, env, io_op, io_name, mach_op=_close, mach_name="CLOSE"):
     """
     sess = _mach_cred_session(t, env,
                               (1 << OP_CLOSE) | (1 << OP_OPEN_DOWNGRADE) |
-                              (1 << OP_LOCKU) | (1 << OP_DELEGRETURN))
+                              (1 << OP_LOCKU) | (1 << OP_DELEGRETURN),
+                              {OP_CLOSE, _mach_opnum[mach_op]})
     cred_p = _privacy_cred(env)
 
     name = env.testname(t)
