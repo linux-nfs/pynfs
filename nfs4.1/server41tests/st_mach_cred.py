@@ -124,6 +124,9 @@ def _io_with_mach_op(t, env, io_op, io_name, mach_op=_close, mach_name="CLOSE"):
     check(res, NFS4ERR_WRONGSEC,
           msg="PUTFH, %s, %s with the krb5i machine credential" %
           (io_name, mach_name))
+    if res.resarray[-1].resop != OP_PUTFH:
+        t.fail("%s returned NFS4ERR_WRONGSEC, expected PUTFH to return it" %
+               nfs_opnum4[res.resarray[-1].resop])
 
     res = sess.compound([op.putfh(fh), mach_op(mach_stateid)])
     check(res, msg="PUTFH, %s with the krb5i machine credential" % mach_name)
