@@ -435,6 +435,14 @@ class ByteState(FileStateTyped):
                                               lock.type, owner)
                     raise NFS4Error(NFS4ERR_DENIED, lock_denied=lock_denied)
 
+    def find_conflicts_for_owner(self, client, lock_owner, range):
+        """See if range conflicts with any lock of another lock owner
+
+        A lock owner's locks are kept per open owner, and none of
+        them conflict with that lock owner's own request.
+        """
+        self.find_conflicts((client, None, lock_owner), range)
+
     def _create_lockowner(self, key):
         """Create a new ByteEntry associated with lockowner.
 
@@ -520,7 +528,7 @@ class FileState(object):
 
     def test_lock(self, client, lock_owner, type, start, end):
         new_lock = ByteLock(type, start, end)
-        self.types[BYTE].find_conflicts((client, None, lock_owner), new_lock)
+        self.types[BYTE].find_conflicts_for_owner(client, lock_owner, new_lock)
 
 class StateTableEntry(object):
     """This is the object that is referenced by a stateid.
@@ -789,9 +797,8 @@ class ByteEntry(StateTableEntry):
     def add_lock(self, type, start, end):
         """Try to add a lock for the lockowner implicit in self.key."""
         new_lock = ByteLock(type, start, end)
-        # A lock owner's locks are kept per open owner, and none of
-        # them conflict with that lock owner's own request.
-        self._state.find_conflicts((self.key[0], None, self.key[2]), new_lock)
+        self._state.find_conflicts_for_owner(self.key[0], self.key[2],
+                                             new_lock)
         # BUG this code does not fully comply with draft22 9.5
         if POSIXLOCK:
             self.add_posix_lock(new_lock)
