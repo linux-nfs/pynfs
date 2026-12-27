@@ -75,7 +75,7 @@ def _io_with_mach_op(t, env, io_op, io_name, mach_op=_close, mach_name="CLOSE"):
     and DELEGRETURN in spo_must_allow. The file is on an export that
     permits only krb5p, and the machine credential is krb5i. RFC 8881
     Section 2.6.3.1.1.7 requires PUTFH to return NFS4ERR_WRONGSEC on
-    a security tuple mismatch. READ and WRITE are not in
+    a security tuple mismatch. READ, WRITE, and SETATTR are not in
     spo_must_allow, so the machine credential does not exempt the
     COMPOUND. NFSD accepts PUTFH, mach_op(stateid) alone with the
     machine credential even though krb5i is not in the export's sec=
@@ -240,3 +240,93 @@ def testReadDelegreturn(t, env):
     """
     _io_with_mach_op(t, env, lambda stateid: op.read(stateid, 0, 4096),
                      "READ", _delegreturn, "DELEGRETURN")
+
+def testSetattrClose(t, env):
+    """A spo_must_allow CLOSE does not exempt a SETATTR in its COMPOUND
+
+    FLAGS: nfsd
+    CODE: MACHCRED9
+    """
+    _io_with_mach_op(t, env,
+                     lambda stateid: op.setattr(stateid, {FATTR4_SIZE: 0}),
+                     "SETATTR")
+
+def _krb5p_open(env, sess, cred_p, owner, name, open_create=OPEN4_NOCREATE):
+    """OPEN name in --krb5pdir with krb5p, return its filehandle and
+    open stateid
+    """
+    ops = open_create_file_op(sess, owner, env.opts.krb5pdir + [name],
+                              open_create=open_create)
+    res = sess.compound(ops, credinfo=cred_p)
+    check(res, msg="OPEN of a file in --krb5pdir with krb5p")
+    return res.resarray[-1].object, res.resarray[-2].stateid
+
+def testCloseWrite(t, env):
+    """A spo_must_allow CLOSE does not exempt a WRITE that follows it
+
+    Two open-owners open a file on an export that permits only krb5p.
+    PUTFH, CLOSE(first stateid), WRITE(second stateid) arrives with
+    the krb5i machine credential. WRITE is not in spo_must_allow, so
+    PUTFH returns NFS4ERR_WRONGSEC (RFC 8881 Section 2.6.3.1.1.7).
+    NFSD accepts PUTFH, CLOSE alone with the machine credential, and
+    the test expects NFS4_OK for each stateid. Section 2.6.3.1.1.7
+    does not exempt a spo_must_allow operation, so another server can
+    return NFS4ERR_WRONGSEC instead.
+
+    FLAGS: nfsd
+    CODE: MACHCRED10
+    """
+    sess = _mach_cred_session(t, env, 1 << OP_CLOSE, {OP_CLOSE})
+    cred_p = _privacy_cred(env)
+
+    name = env.testname(t)
+    fh, stateid1 = _krb5p_open(env, sess, cred_p, b"owner1_%s" % name, name,
+                               OPEN4_CREATE)
+    fh, stateid2 = _krb5p_open(env, sess, cred_p, b"owner2_%s" % name, name)
+
+    res = sess.compound([op.putfh(fh), _close(stateid1),
+                         op.write(stateid2, 0, FILE_SYNC4, b"machcred")])
+    check(res, NFS4ERR_WRONGSEC,
+          msg="PUTFH, CLOSE, WRITE with the krb5i machine credential")
+    if res.resarray[-1].resop != OP_PUTFH:
+        t.fail("%s returned NFS4ERR_WRONGSEC, expected PUTFH to return it" %
+               nfs_opnum4[res.resarray[-1].resop])
+
+    for stateid in (stateid1, stateid2):
+        res = sess.compound([op.putfh(fh), _close(stateid)])
+        check(res, msg="PUTFH, CLOSE with the krb5i machine credential")
+
+    res = sess.compound(use_obj(env.opts.krb5pdir) + [op.remove(name)],
+                        credinfo=cred_p)
+    check(res, msg="REMOVE of the test file with krb5p")
+
+def testGetattrClose(t, env):
+    """NFSD accepts a GETATTR ahead of a spo_must_allow CLOSE
+
+    The Linux NFS client sends PUTFH, GETATTR, CLOSE with the machine
+    credential, and asks for the change, size, and timestamp
+    attributes. NFSD accepts that COMPOUND for a file on an export
+    that permits only krb5p even though the machine credential is
+    krb5i, and the test expects NFS4_OK. GETATTR is not in
+    spo_must_allow and RFC 8881 Section 2.6.3.1.1.7 does not exempt
+    the COMPOUND, so another server can return NFS4ERR_WRONGSEC
+    instead.
+
+    FLAGS: nfsd
+    CODE: MACHCRED11
+    """
+    sess = _mach_cred_session(t, env, 1 << OP_CLOSE, {OP_CLOSE})
+    cred_p = _privacy_cred(env)
+
+    name = env.testname(t)
+    fh, stateid = _krb5p_open(env, sess, cred_p, b"owner_%s" % name, name,
+                              OPEN4_CREATE)
+
+    attrs = (1 << FATTR4_CHANGE) | (1 << FATTR4_SIZE) | \
+            (1 << FATTR4_TIME_METADATA) | (1 << FATTR4_TIME_MODIFY)
+    res = sess.compound([op.putfh(fh), op.getattr(attrs), _close(stateid)])
+    check(res, msg="PUTFH, GETATTR, CLOSE with the krb5i machine credential")
+
+    res = sess.compound(use_obj(env.opts.krb5pdir) + [op.remove(name)],
+                        credinfo=cred_p)
+    check(res, msg="REMOVE of the test file with krb5p")
