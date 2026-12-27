@@ -150,7 +150,7 @@ def _io_with_mach_op(t, env, io_op, io_name, mach_op=_close, mach_name="CLOSE"):
 def testWriteClose(t, env):
     """A spo_must_allow CLOSE does not exempt a WRITE in its COMPOUND
 
-    FLAGS: all
+    FLAGS: nfsd
     CODE: MACHCRED1
     """
     _io_with_mach_op(t, env,
@@ -160,7 +160,7 @@ def testWriteClose(t, env):
 def testReadClose(t, env):
     """A spo_must_allow CLOSE does not exempt a READ in its COMPOUND
 
-    FLAGS: all
+    FLAGS: nfsd
     CODE: MACHCRED2
     """
     _io_with_mach_op(t, env, lambda stateid: op.read(stateid, 0, 4096), "READ")
@@ -169,7 +169,7 @@ def testWriteOpenDowngrade(t, env):
     """A spo_must_allow OPEN_DOWNGRADE does not exempt a WRITE in its
     COMPOUND
 
-    FLAGS: all
+    FLAGS: nfsd
     CODE: MACHCRED3
     """
     _io_with_mach_op(t, env,
@@ -180,7 +180,7 @@ def testReadOpenDowngrade(t, env):
     """A spo_must_allow OPEN_DOWNGRADE does not exempt a READ in its
     COMPOUND
 
-    FLAGS: all
+    FLAGS: nfsd
     CODE: MACHCRED4
     """
     _io_with_mach_op(t, env, lambda stateid: op.read(stateid, 0, 4096),
@@ -189,7 +189,7 @@ def testReadOpenDowngrade(t, env):
 def testWriteLocku(t, env):
     """A spo_must_allow LOCKU does not exempt a WRITE in its COMPOUND
 
-    FLAGS: all
+    FLAGS: nfsd
     CODE: MACHCRED5
     """
     _io_with_mach_op(t, env,
@@ -199,7 +199,7 @@ def testWriteLocku(t, env):
 def testReadLocku(t, env):
     """A spo_must_allow LOCKU does not exempt a READ in its COMPOUND
 
-    FLAGS: all
+    FLAGS: nfsd
     CODE: MACHCRED6
     """
     _io_with_mach_op(t, env, lambda stateid: op.read(stateid, 0, 4096),
@@ -209,7 +209,7 @@ def testWriteDelegreturn(t, env):
     """A spo_must_allow DELEGRETURN does not exempt a WRITE in its
     COMPOUND
 
-    FLAGS: deleg all
+    FLAGS: nfsd
     CODE: MACHCRED7
     """
     _io_with_mach_op(t, env,
@@ -220,7 +220,7 @@ def testReadDelegreturn(t, env):
     """A spo_must_allow DELEGRETURN does not exempt a READ in its
     COMPOUND
 
-    FLAGS: deleg all
+    FLAGS: nfsd
     CODE: MACHCRED8
     """
     _io_with_mach_op(t, env, lambda stateid: op.read(stateid, 0, 4096),
