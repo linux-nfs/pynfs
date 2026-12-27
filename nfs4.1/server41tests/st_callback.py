@@ -167,7 +167,7 @@ def _notify_lock_wait(notified, sess, timeout):
 
     waited = 0
     while waited < timeout:
-        step = min(lease_time / 2, timeout - waited)
+        step = min(max(lease_time / 2, 1), timeout - waited)
         if notified.wait(step):
             break
         waited += step
