@@ -68,9 +68,10 @@ def _io_with_mach_op(t, env, io_op, io_name, mach_op=_close, mach_name="CLOSE"):
     The client ID uses SP4_MACH_CRED with CLOSE, OPEN_DOWNGRADE, LOCKU,
     and DELEGRETURN in spo_must_allow. The file is on an export that
     permits only krb5p, and the machine credential is krb5i. RFC 8881
-    Section 18.35.3 lets the machine credential send those operations
-    but not READ or WRITE, so PUTFH has to return
-    NFS4ERR_WRONGSEC. PUTFH, mach_op(stateid) alone has to succeed.
+    Section 2.6.3.1.1.7 requires PUTFH to return NFS4ERR_WRONGSEC on
+    a security tuple mismatch. READ and WRITE are not in
+    spo_must_allow, so the machine credential does not exempt the
+    COMPOUND. PUTFH, mach_op(stateid) alone has to succeed.
     For LOCKU, a LOCK sent with krb5p supplies the lock stateid. For
     DELEGRETURN, the krb5p OPEN asks for a delegation.
     """
