@@ -158,15 +158,20 @@ def testFlexLayoutOldSeqid(t, env):
                                          layoutreturn_file4(0, NFS4_MAXFILELEN,
                                                             lo_stateid, empty_p.get_buffer())))]
     res = sess.compound(ops)
-    check(res, NFS4_OK, "LAYOUTRETURN with an old seqid within VALID_SEQID_RANGE")
+    # RFC 8881 section 18.44.3 permits either result.
+    check(res, [NFS4_OK, NFS4ERR_OLD_STATEID],
+          "LAYOUTRETURN with an old seqid within VALID_SEQID_RANGE")
 
-    ops = [op.putfh(fh),
-           op.layoutreturn(False, LAYOUT4_FLEX_FILES, LAYOUTIOMODE4_ANY,
-                           layoutreturn4(LAYOUTRETURN4_FILE,
-                                         layoutreturn_file4(0, NFS4_MAXFILELEN,
-                                                            lo_stateid3, empty_p.get_buffer())))]
-    res = sess.compound(ops)
-    check(res)
+    # Returning every layout invalidates the layout stateid (RFC 8881
+    # section 12.5.3), so NFS4_OK leaves nothing more to return.
+    if res.status == NFS4ERR_OLD_STATEID:
+        ops = [op.putfh(fh),
+               op.layoutreturn(False, LAYOUT4_FLEX_FILES, LAYOUTIOMODE4_ANY,
+                               layoutreturn4(LAYOUTRETURN4_FILE,
+                                             layoutreturn_file4(0, NFS4_MAXFILELEN,
+                                                                lo_stateid3, empty_p.get_buffer())))]
+        res = sess.compound(ops)
+        check(res)
 
     res = close_file(sess, fh, stateid=open_stateid)
     check(res)
