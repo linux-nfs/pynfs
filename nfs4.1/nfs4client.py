@@ -379,6 +379,8 @@ class NFS4Client(rpc.Client, rpc.Server):
 class ClientStateProtection(object):
     def __init__(self, p_res, p_arg):
         self.type = p_res.spr_how
+        if self.type == SP4_MACH_CRED:
+            self.must_allow = p_res.spr_mach_ops.spo_must_allow
         if self.type == SP4_SSV:
             hash_oid = p_arg.ssp_hash_algs[p_res.spi_hash_alg]
             hash_alg = nfs4lib.hash_algs[hash_oid]
