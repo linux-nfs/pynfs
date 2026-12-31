@@ -44,6 +44,11 @@ def testOldLockStateid(t, env):
     # The lock stateid must have survived
     res = sess1.compound([op.putfh(fh), op.locku(WRITE_LT, 0, current, 0, 1)])
     check(res)
+    current = res.resarray[-1].lock_stateid
+
+    # A server may fail a CLOSE while byte-range locks are held
+    res = sess1.compound([op.putfh(fh), op.locku(WRITE_LT, 0, current, 10, 1)])
+    check(res)
 
     res = close_file(sess1, fh, stateid=open_stateid)
     check(res)
