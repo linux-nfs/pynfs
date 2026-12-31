@@ -8,6 +8,7 @@ import nfs_ops
 op = nfs_ops.NFS4ops()
 import nfs4lib
 import threading
+import time
 
 def _got_deleg(deleg):
     return (deleg.delegation_type != OPEN_DELEGATE_NONE and
@@ -1621,3 +1622,143 @@ def testWantCancel(t, env):
     if deleg.ond_why != WND4_CANCELLED:
         t.pass_warn("Got ond_why %s, expected WND4_CANCELLED" %
                     why_no_delegation4.get(deleg.ond_why, deleg.ond_why))
+
+def _testDelegRecallRejected(t, env, reject_status):
+    """Reject a CB_RECALL with reject_status and wait for the server to
+    reap the delegation.  The recall should not leave the delegation
+    behind as revoked state that the client is expected to free.
+    """
+    recalls = 0
+    def pre_hook(arg, env):
+        # Runs before the CB_RECALL reply is built, so the count is
+        # current by the time the server can act on the rejection.
+        nonlocal recalls
+        recalls += 1
+    def post_hook(arg, env, res):
+        return reject_status
+
+    sess1 = env.c1.new_client_session(b"%s_1" % env.testname(t))
+    res = sess1.compound([op.putrootfh(), op.getattr(1 << FATTR4_LEASE_TIME)])
+    check(res)
+    lease_time = res.resarray[-1].obj_attributes[FATTR4_LEASE_TIME]
+
+    sess1.client.cb_pre_hook(OP_CB_RECALL, pre_hook)
+    sess1.client.cb_post_hook(OP_CB_RECALL, post_hook)
+    fh, stateid, deleg = __create_file_with_deleg(sess1, env.testname(t),
+            OPEN4_SHARE_ACCESS_READ | OPEN4_SHARE_ACCESS_WANT_READ_DELEG)
+    delegstateid = deleg.read.stateid
+
+    # A CB_RECALL can outrun the OPEN reply that granted the delegation,
+    # so a rejection is meaningful only once the client has seen the
+    # grant. Reusing the slot that carried the OPEN reply shows that it
+    # has (RFC 8881 Section 2.10.6.3).
+    res = sess1.compound([])
+    check(res)
+
+    sess2 = env.c1.new_client_session(b"%s_2" % env.testname(t))
+    claim = open_claim4(CLAIM_NULL, env.testname(t))
+    owner = open_owner4(0, b"My Open Owner 2")
+    how = openflag4(OPEN4_NOCREATE)
+    open_op = op.open(0, OPEN4_SHARE_ACCESS_WRITE, OPEN4_SHARE_DENY_NONE,
+                      owner, how, claim)
+    deadline = time.monotonic() + 3 * lease_time
+    while 1:
+        # handle_state_errors=False: retry NFS4ERR_DELAY here, not inside
+        # compound(), so sess1 is renewed every pass even with a short
+        # lease.
+        res = sess2.compound(env.home + [open_op, op.getfh()],
+                             handle_state_errors=False)
+        if res.status == NFS4_OK:
+            break
+        check(res, [NFS4_OK, NFS4ERR_DELAY])
+        if time.monotonic() > deadline:
+            # Best effort: release what sess1 still holds.
+            sess1.compound([op.putfh(fh), op.delegreturn(delegstateid)])
+            close_file(sess1, fh, stateid=stateid)
+            if recalls == 0:
+                # RFC 8881 Section 10.4.4: a conflicting OPEN
+                # necessitates a recall.
+                fail("Conflicting OPEN still delayed %d seconds and no"
+                     " CB_RECALL arrived" % (3 * lease_time))
+            # RFC 8881 Section 10.4.5 only says the server SHOULD resolve
+            # an unreturned delegation within a lease period.
+            t.pass_warn("Conflicting OPEN still delayed %d seconds after"
+                        " the recall was rejected" % (3 * lease_time))
+        # keep sess1's lease alive while the server reaps the delegation
+        res = sess1.compound([])
+        check(res)
+        env.sleep(1)
+    fh2 = res.resarray[-1].object
+    stateid2 = res.resarray[-2].stateid
+
+    # RFC 8881 Section 20.2.4: a CB_RECALL reply that is neither NFS4_OK
+    # nor NFS4ERR_DELAY completes the recall. The client has told the
+    # server it holds no such delegation, so it will never send the
+    # FREE_STATEID that clears revoked state. Leaving the delegation
+    # revoked keeps SEQ4_STATUS_RECALLABLE_STATE_REVOKED set, and a
+    # client chasing that flag with TEST_STATEID loops forever.
+    #
+    # The RFC does not say what becomes of the delegation once the
+    # recall completes, so revoking it is permitted (Section 10.4.5
+    # then requires the status bit). That outcome is a warning, not a
+    # failure.
+    slot, seq_op = sess1._prepare_compound({})
+    res = sess1.c.compound([seq_op])
+    sess1.update_seq_state(res, slot)
+    slot.inuse = False
+    check(res)
+    flags = res.resarray[0].sr_status_flags
+    res = sess1.compound([op.test_stateid([delegstateid])])
+    check(res)
+    stateid_stat = res.resarray[0].tsr_status_codes[0]
+    revoked = bool(flags & SEQ4_STATUS_RECALLABLE_STATE_REVOKED)
+
+    # Clean up before judging, without asserting, so that later tests
+    # don't inherit revoked state and a cleanup error cannot hide the
+    # verdict below.
+    if stateid_stat == NFS4_OK:
+        sess1.compound([op.putfh(fh), op.delegreturn(delegstateid)])
+    elif stateid_stat != NFS4ERR_BAD_STATEID:
+        sess1.compound([op.free_stateid(delegstateid)])
+    close1 = close_file(sess1, fh, stateid=stateid)
+    if close1.status != NFS4_OK:
+        # Section 10.4.6: the open "may remain valid" when the
+        # delegation is revoked, and names no error for when it does
+        # not. Free it in case it was revoked.
+        sess1.compound([op.free_stateid(stateid)])
+    close2 = close_file(sess2, fh2, stateid=stateid2)
+
+    if recalls == 0:
+        fail("Conflicting OPEN succeeded without a CB_RECALL")
+    if revoked and stateid_stat == NFS4ERR_DELEG_REVOKED:
+        t.pass_warn("Server revoked the delegation after the client"
+                    " rejected CB_RECALL with %s; a client that holds no"
+                    " such delegation never frees it, so"
+                    " SEQ4_STATUS_RECALLABLE_STATE_REVOKED stays set" %
+                    nfsstat4[reject_status])
+    if revoked or stateid_stat != NFS4ERR_BAD_STATEID:
+        fail("After the client rejected CB_RECALL with %s (%d CB_RECALL(s)"
+             " seen), SEQ4_STATUS_RECALLABLE_STATE_REVOKED is %s but"
+             " TEST_STATEID on the delegation reports %s" %
+             (nfsstat4[reject_status], recalls,
+              "set" if revoked else "clear", nfsstat4[stateid_stat]))
+    check(close1, msg="CLOSE of the holder's open")
+    check(close2, msg="CLOSE of the conflicting open")
+
+def testDelegRecallBadHandle(t, env):
+    """A delegation whose CB_RECALL the client rejects with
+       NFS4ERR_BADHANDLE should be destroyed, not revoked
+
+    FLAGS: deleg all
+    CODE: DELEG43
+    """
+    _testDelegRecallRejected(t, env, NFS4ERR_BADHANDLE)
+
+def testDelegRecallBadStateid(t, env):
+    """A delegation whose CB_RECALL the client rejects with
+       NFS4ERR_BAD_STATEID should be destroyed, not revoked
+
+    FLAGS: deleg all
+    CODE: DELEG44
+    """
+    _testDelegRecallRejected(t, env, NFS4ERR_BAD_STATEID)
