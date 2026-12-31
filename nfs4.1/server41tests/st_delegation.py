@@ -1750,7 +1750,7 @@ def testDelegRecallBadHandle(t, env):
        NFS4ERR_BADHANDLE should be destroyed, not revoked
 
     FLAGS: deleg all
-    CODE: DELEG38
+    CODE: DELEG43
     """
     _testDelegRecallRejected(t, env, NFS4ERR_BADHANDLE)
 
@@ -1759,6 +1759,6 @@ def testDelegRecallBadStateid(t, env):
        NFS4ERR_BAD_STATEID should be destroyed, not revoked
 
     FLAGS: deleg all
-    CODE: DELEG39
+    CODE: DELEG44
     """
     _testDelegRecallRejected(t, env, NFS4ERR_BAD_STATEID)
